@@ -1,0 +1,15 @@
+[Unit]
+Description=OLED dashboard (Proxmox/Sonarr/Radarr) on 3x SH1106
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/oled-dashboard
+ExecStart=/home/pi/oled-dashboard/venv/bin/python /home/pi/oled-dashboard/dashboard.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="980" height="620" viewBox="0 0 980 620" font-family="DejaVu Sans, monospace">
+  <rect width="980" height="620" fill="#101418"/>
+  <text x="20" y="34" fill="#e8eef2" font-size="22" font-weight="bold">3x SH1106 OLED — Raspberry Pi 5 (Debian 13, kernel 6.18)</text>
+  <text x="20" y="58" fill="#8fa3ad" font-size="14">Three displays, three native I2C buses (RP1), no multiplexer chip. All GND pins share one ground rail.</text>
+
+  <!-- Pi header block -->
+  <rect x="40" y="90" width="290" height="480" rx="10" fill="#161d24" stroke="#3a4a58" stroke-width="2"/>
+  <text x="185" y="118" fill="#e8eef2" font-size="16" font-weight="bold" text-anchor="middle">Pi 5 — 40-pin header</text>
+  <g font-size="13" fill="#c9d6de">
+    <text x="60" y="154">PIN 2   — 5 V (VCC)</text>
+    <text x="60" y="180">PIN 3   — SCL  (GPIO2)</text>
+    <text x="60" y="206">PIN 5   — SDA  (GPIO3)</text>
+    <text x="60" y="236">PIN 6   — GND</text>
+    <text x="60" y="270">PIN 7   — SCL  (GPIO4)</text>
+    <text x="60" y="296">PIN 8   — SDA  (GPIO5)</text>
+    <text x="60" y="330">PIN 9   — SCL  (GPIO6)</text>
+    <text x="60" y="356">PIN 10  — SDA  (GPIO7)</text>
+    <text x="60" y="394">PIN 30  — GND</text>
+    <text x="60" y="428">PIN 39  — GND</text>
+  </g>
+  <g>
+    <circle cx="70" cy="150" r="6" fill="#f2b94c"/>
+    <circle cx="70" cy="176" r="6" fill="#4fc3f7"/>
+    <circle cx="70" cy="202" r="6" fill="#81c784"/>
+    <circle cx="70" cy="232" r="6" fill="#8a939c"/>
+    <circle cx="70" cy="266" r="6" fill="#4fc3f7"/>
+    <circle cx="70" cy="292" r="6" fill="#81c784"/>
+    <circle cx="70" cy="326" r="6" fill="#4fc3f7"/>
+    <circle cx="70" cy="352" r="6" fill="#81c784"/>
+    <circle cx="70" cy="390" r="6" fill="#8a939c"/>
+    <circle cx="70" cy="424" r="6" fill="#8a939c"/>
+  </g>
+  <g font-size="12" fill="#5c6b76" font-style="italic">
+    <text x="252" y="182">i2c-1</text>
+    <text x="252" y="284">i2c-2</text>
+    <text x="252" y="364">i2c-3</text>
+  </g>
+
+  <!-- display blocks -->
+  <g font-size="14">
+    <rect x="600" y="120" width="340" height="110" rx="10" fill="#1a222b" stroke="#f2b94c" stroke-width="2"/>
+    <text x="770" y="152" fill="#e8eef2" font-size="16" font-weight="bold" text-anchor="middle">Display 1 — Proxmox</text>
+    <text x="770" y="178" fill="#8fa3ad" text-anchor="middle">SH1106 128x64 @ 0x3C — i2c-1 (/dev/i2c-1)</text>
+    <text x="770" y="202" fill="#8fa3ad" text-anchor="middle">pins: VCC→2  SCL→3  SDA→5  GND→6</text>
+
+    <rect x="600" y="270" width="340" height="110" rx="10" fill="#1a222b" stroke="#4fc3f7" stroke-width="2"/>
+    <text x="770" y="302" fill="#e8eef2" font-size="16" font-weight="bold" text-anchor="middle">Display 2 — Sonarr (TV)</text>
+    <text x="770" y="328" fill="#8fa3ad" text-anchor="middle">SH1106 128x64 @ 0x3C — i2c-2 (/dev/i2c-2)</text>
+    <text x="770" y="352" fill="#8fa3ad" text-anchor="middle">pins: VCC→2  SCL→7  SDA→8  GND→6/30</text>
+
+    <rect x="600" y="420" width="340" height="110" rx="10" fill="#1a222b" stroke="#81c784" stroke-width="2"/>
+    <text x="770" y="452" fill="#e8eef2" font-size="16" font-weight="bold" text-anchor="middle">Display 3 — Radarr (Movies)</text>
+    <text x="770" y="478" fill="#8fa3ad" text-anchor="middle">SH1106 128x64 @ 0x3C — i2c-3 (/dev/i2c-3)</text>
+    <text x="770" y="502" fill="#8fa3ad" text-anchor="middle">pins: VCC→2  SCL→9  SDA→10  GND→30/39</text>
+  </g>
+
+  <!-- stub labels -->
+  <g font-size="11" fill="#5c6b76" text-anchor="end">
+    <text x="594" y="149">VCC</text><text x="594" y="169">SCL</text><text x="594" y="189">SDA</text><text x="594" y="209">GND</text>
+    <text x="594" y="299">VCC</text><text x="594" y="319">SCL</text><text x="594" y="339">SDA</text><text x="594" y="359">GND</text>
+    <text x="594" y="449">VCC</text><text x="594" y="469">SCL</text><text x="594" y="489">SDA</text><text x="594" y="509">GND</text>
+  </g>
+  <!-- stubs -->
+  <g stroke-width="4" stroke-linecap="round">
+    <line x1="600" y1="145" x2="588" y2="145" stroke="#f2b94c"/>
+    <line x1="600" y1="165" x2="588" y2="165" stroke="#4fc3f7"/>
+    <line x1="600" y1="185" x2="588" y2="185" stroke="#81c784"/>
+    <line x1="600" y1="205" x2="588" y2="205" stroke="#8a939c"/>
+    <line x1="600" y1="295" x2="588" y2="295" stroke="#f2b94c"/>
+    <line x1="600" y1="315" x2="588" y2="315" stroke="#4fc3f7"/>
+    <line x1="600" y1="335" x2="588" y2="335" stroke="#81c784"/>
+    <line x1="600" y1="355" x2="588" y2="355" stroke="#8a939c"/>
+    <line x1="600" y1="445" x2="588" y2="445" stroke="#f2b94c"/>
+    <line x1="600" y1="465" x2="588" y2="465" stroke="#4fc3f7"/>
+    <line x1="600" y1="485" x2="588" y2="485" stroke="#81c784"/>
+    <line x1="600" y1="505" x2="588" y2="505" stroke="#8a939c"/>
+  </g>
+
+  <!-- wires: SCL (blue) -->
+  <g fill="none" stroke-width="3.5" stroke-linecap="round">
+    <path d="M330,176 H 512 V 165 H 588" stroke="#4fc3f7"/>
+    <path d="M330,266 H 524 V 315 H 588" stroke="#4fc3f7"/>
+    <path d="M330,326 H 536 V 465 H 588" stroke="#4fc3f7"/>
+    <!-- wires: SDA (green) -->
+    <path d="M330,202 H 548 V 185 H 588" stroke="#81c784"/>
+    <path d="M330,292 H 560 V 335 H 588" stroke="#81c784"/>
+    <path d="M330,352 H 572 V 485 H 588" stroke="#81c784"/>
+  </g>
+
+  <!-- 5V rail -->
+  <g>
+    <line x1="330" y1="150" x2="372" y2="150" stroke="#f2b94c" stroke-width="3.5"/>
+    <line x1="372" y1="150" x2="372" y2="445" stroke="#f2b94c" stroke-width="3.5"/>
+    <line x1="372" y1="145" x2="588" y2="145" stroke="#f2b94c" stroke-width="3.5"/>
+    <line x1="372" y1="295" x2="588" y2="295" stroke="#f2b94c" stroke-width="3.5"/>
+    <line x1="372" y1="445" x2="588" y2="445" stroke="#f2b94c" stroke-width="3.5"/>
+    <text x="380" y="140" fill="#f2b94c" font-size="12">5V rail</text>
+  </g>
+
+  <!-- GND rail -->
+  <g>
+    <line x1="330" y1="232" x2="404" y2="232" stroke="#8a939c" stroke-width="3.5"/>
+    <line x1="330" y1="390" x2="404" y2="390" stroke="#8a939c" stroke-width="3.5"/>
+    <line x1="330" y1="424" x2="404" y2="424" stroke="#8a939c" stroke-width="3.5"/>
+    <line x1="404" y1="232" x2="404" y2="505" stroke="#8a939c" stroke-width="3.5" stroke-dasharray="10 6"/>
+    <line x1="404" y1="205" x2="588" y2="205" stroke="#8a939c" stroke-width="3.5"/>
+    <line x1="404" y1="355" x2="588" y2="355" stroke="#8a939c" stroke-width="3.5"/>
+    <line x1="404" y1="505" x2="588" y2="505" stroke="#8a939c" stroke-width="3.5"/>
+    <text x="412" y="248" fill="#8a939c" font-size="12">GND rail</text>
+  </g>
+
+  <!-- legend -->
+  <g font-size="13">
+    <rect x="40" y="556" width="14" height="14" fill="#f2b94c"/><text x="60" y="568" fill="#c9d6de">VCC (5 V)</text>
+    <rect x="170" y="556" width="14" height="14" fill="#4fc3f7"/><text x="190" y="568" fill="#c9d6de">SCL</text>
+    <rect x="250" y="556" width="14" height="14" fill="#81c784"/><text x="270" y="568" fill="#c9d6de">SDA</text>
+    <rect x="330" y="556" width="14" height="14" fill="#8a939c"/><text x="350" y="568" fill="#c9d6de">GND</text>
+    <text x="470" y="568" fill="#8fa3ad">Module 4-pin connector order: GND | VCC | SCL | SDA. Breadboard: one shared GND + 5V rail.</text>
+  </g>
+</svg>
