@@ -1,9 +1,9 @@
 #!/bin/sh
-# One-shot install for Raspberry Pi OS (trixie), Pi 5. Run as the pi user (sudo required).
+# One-shot install for Raspberry Pi OS (trixie), Pi 5. Run as the mims1979 user (sudo required).
 set -e
 sudo apt update
 sudo apt install -y i2c-tools python3-venv python3-pip
-DIR=/home/pi/oled-dashboard
+DIR=/home/mims1979/oled-dashboard
 mkdir -p "$DIR"
 cp dashboard.py "$DIR/"
 cp .env.example "$DIR/.env.example"

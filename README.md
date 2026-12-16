@@ -23,6 +23,19 @@ All GND and VCC pins are tied to the shared breadboard rails (GND / 5 V).
 
 No level shifter needed (SH1106 boards are 5 V tolerant, self-luminous panels take 5 V).
 
+## Fresh image setup
+
+A fresh Raspberry Pi OS (trixie) image logs in as `pi` (password `raspberry`) with
+i2c-1 already enabled. Before running install.sh, create the user the service runs as:
+
+```sh
+sudo adduser mims1979          # add to sudo group
+sudo cp /home/pi/.ssh/authorized_keys /home/mims1979/.ssh/  # keep key login
+```
+
+If i2c-1 was not enabled by the image: `sudo raspi-config` → Enable I2C → reboot.
+install.sh idempotently adds the `i2c2-pi5` / `i2c3-pi5` overlays for the other two buses.
+
 ## Install (Raspberry Pi OS trixie, Pi 5)
 
 ```sh
@@ -32,9 +45,9 @@ echo "dtoverlay=i2c3-pi5"  >> /boot/firmware/config.txt
 sudo reboot
 sudo apt update
 sudo apt install -y i2c-tools python3-venv python3-pip
-python3 -m venv /home/pi/oled-dashboard/venv
-/home/pi/oled-dashboard/venv/bin/pip install luma.oled
-# copy dashboard.py + .env (from .env.example) into /home/pi/oled-dashboard/
+python3 -m venv /home/mims1979/oled-dashboard/venv
+/home/mims1979/oled-dashboard/venv/bin/pip install luma.oled
+# copy dashboard.py + .env (from .env.example) into /home/mims1979/oled-dashboard/
 cp oled-dashboard.service /etc/systemd/system/ && sudo systemctl enable --now oled-dashboard
 ```
 

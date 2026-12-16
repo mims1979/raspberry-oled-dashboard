@@ -5,9 +5,9 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=pi
-WorkingDirectory=/home/pi/oled-dashboard
-ExecStart=/home/pi/oled-dashboard/venv/bin/python /home/pi/oled-dashboard/dashboard.py
+User=mims1979
+WorkingDirectory=/home/mims1979/oled-dashboard
+ExecStart=/home/mims1979/oled-dashboard/venv/bin/python /home/mims1979/oled-dashboard/dashboard.py
 Restart=on-failure
 RestartSec=5
 
