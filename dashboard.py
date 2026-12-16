@@ -7,6 +7,11 @@ Display 3 (i2c-3): Radarr recent movie imports
 
 Each screen: static header (2 rows) + scrolling region (6 rows), font_8x8 (16 cols x 8 rows).
 Missing displays are skipped and retried automatically. Run as a systemd service.
+
+Driver: these 1.3" 128x64 modules are SH1106 controllers (NOT SSD1306 — SSD1306
+driver code renders shifted/garbage on them). Driver is selectable via the
+OLED_DRIVER env var (default sh1106) in case a batch ships a different IC.
+Verify with:  python3 dashboard.py --test
 """
 import json
 import os
@@ -24,6 +29,9 @@ COLS, ROWS = 16, 8
 HEADER_ROWS, SCROLL_ROWS = 2, 6
 SCROLL_STEP_S = 2.5
 FETCH_INTERVALS = {"pve": 60, "sonarr": 300, "radarr": 300}
+DRIVER = os.environ.get("OLED_DRIVER", "sh1106").strip().lower()
+if DRIVER not in ("sh1106", "ssd1306"):
+    raise SystemExit(f"OLED_DRIVER must be sh1106 or ssd1306 (got {DRIVER!r})")
 
 CFG = {}
 try:
@@ -142,10 +150,11 @@ class Screen:
         if self.display is not None:
             return True
         try:
-            from luma.core.serial import i2c
-            from luma.oled.display import SH1106
+            from luma.core.interface.serial import i2c
+            from luma.oled.device import sh1106, ssd1306
+            cls = {"sh1106": sh1106, "ssd1306": ssd1306}[DRIVER]
             serial = i2c(port=self.port, address=self.addr)
-            display = SH1106(serial)
+            display = cls(serial, width=128, height=64)
             # blank frame to confirm the device answers
             from luma.core.render import canvas
             with canvas(display) as drv:
@@ -230,5 +239,40 @@ def main():
         time.sleep(0.5)
 
 
+def test_pattern(display):
+    """Draw a verification pattern: border, all 8 pages of text, full frame.
+    With the WRONG driver class (e.g. ssd1306 on an SH1106 chip) the pattern
+    renders shifted or as garbage - that is how you identify the IC."""
+    from luma.core.render import canvas
+    with canvas(display) as drv:
+        drv.line((0, 0), (COLS * 8 - 1, 0), fill=True)
+        drv.line((0, ROWS * 8 - 1), (COLS * 8 - 1, ROWS * 8 - 1), fill=True)
+        drv.line((0, 0), (0, ROWS * 8 - 1), fill=True)
+        drv.line((COLS * 8 - 1, 0), (COLS * 8 - 1, ROWS * 8 - 1), fill=True)
+        for page in range(ROWS):
+            drv.text((8, page * 8), f"p{page}", font=FONT)
+    display.update()
+    time.sleep(2)
+    with canvas(display) as drv:
+        drv.rectangle((0, 0, COLS * 8 - 1, ROWS * 8 - 1), fill=True)
+    display.update()
+
+
+def test_mode():
+    for port in (1, 2, 3):
+        env_port = os.environ.get(f"PORT{port}_ADDR")
+        addr = int(env_port, 16) if env_port else ADDR_DEFAULT
+        screen = Screen(port, addr, "TEST")
+        if screen.connect():
+            test_pattern(screen.display)
+            log(f"i2c-{port}: display OK with driver {DRIVER}")
+        else:
+            log(f"i2c-{port}: no display at 0x{addr:02X}")
+    log(f"done - if a pattern looked shifted/garbled, try the other driver: OLED_DRIVER=ssd1306")
+
+
 if __name__ == "__main__":
-    main()
+    if "--test" in sys.argv:
+        test_mode()
+    else:
+        main()
