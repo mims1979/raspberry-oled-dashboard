@@ -29,10 +29,6 @@ COLS, ROWS = 16, 8
 HEADER_ROWS, SCROLL_ROWS = 2, 6
 SCROLL_STEP_S = 2.5
 FETCH_INTERVALS = {"pve": 60, "sonarr": 300, "radarr": 300}
-DRIVER = os.environ.get("OLED_DRIVER", "sh1106").strip().lower()
-if DRIVER not in ("sh1106", "ssd1306"):
-    raise SystemExit(f"OLED_DRIVER must be sh1106 or ssd1306 (got {DRIVER!r})")
-
 CFG = {}
 try:
     for line in open(ENV_FILE):
@@ -42,6 +38,10 @@ try:
             CFG[k.strip()] = v.strip().strip('"').strip("'")
 except FileNotFoundError:
     pass
+
+DRIVER = os.environ.get("OLED_DRIVER", CFG.get("OLED_DRIVER", "sh1106")).strip().lower()
+if DRIVER not in ("sh1106", "ssd1306"):
+    raise SystemExit(f"OLED_DRIVER must be sh1106 or ssd1306 (got {DRIVER!r})")
 
 
 def log(msg):
@@ -194,7 +194,7 @@ SUBTITLES = {"Proxmox:": "nodes & guests", "Sonarr TV:": "episode imports", "Rad
 def make_screens():
     screens = []
     for port in (1, 2, 3):
-        env_port = os.environ.get(f"PORT{port}_ADDR")
+        env_port = os.environ.get(f"PORT{port}_ADDR") or CFG.get(f"PORT{port}_ADDR")
         addr = int(env_port, 16) if env_port else ADDR_DEFAULT
         title = ("PROXMOX", "SONARR TV", "RADARR")[port - 1]
         screens.append(Screen(port, addr, title))
@@ -260,7 +260,7 @@ def test_pattern(display):
 
 def test_mode():
     for port in (1, 2, 3):
-        env_port = os.environ.get(f"PORT{port}_ADDR")
+        env_port = os.environ.get(f"PORT{port}_ADDR") or CFG.get(f"PORT{port}_ADDR")
         addr = int(env_port, 16) if env_port else ADDR_DEFAULT
         screen = Screen(port, addr, "TEST")
         if screen.connect():

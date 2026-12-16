@@ -4,11 +4,11 @@ Three 1.3" SH1106 I2C displays (128x64), each on its own native Pi 5 I2C bus —
 
 | Display | Bus | GPIO / header pin | Content |
 |---|---|---|---|
-| 1 | `i2c-1` | SCL pin 3 (GPIO2) / SDA pin 5 (GPIO3) | Proxmox nodes + CT/VMs |
-| 2 | `i2c-2` | SCL pin 7 (GPIO4) / SDA pin 8 (GPIO5) | Sonarr recent episode imports |
-| 3 | `i2c-3` | SCL pin 9 (GPIO6) / SDA pin 10 (GPIO7) | Radarr recent movie imports |
+| 1 | `i2c-1` | SCL pin 5 (GPIO3) / SDA pin 3 (GPIO2) | Proxmox nodes + CT/VMs |
+| 2 | `i2c-2` | SCL pin 8 (GPIO5) / SDA pin 7 (GPIO4) | Sonarr recent episode imports |
+| 3 | `i2c-3` | SCL pin 10 (GPIO7) / SDA pin 9 (GPIO6) | Radarr recent movie imports |
 
-All GND and VCC pins are tied to the shared breadboard rails (GND / 5 V).
+All GND and VCC pins are tied to the shared breadboard rails (GND / 3.3 V).
 
 ![wiring](docs/wiring-schematic.svg)
 
@@ -17,11 +17,16 @@ All GND and VCC pins are tied to the shared breadboard rails (GND / 5 V).
 | OLED pin | → Pi header |
 |---|---|
 | GND | 6 (shared rail) |
-| VCC | 2 (5 V, shared rail) |
-| SCL | 3 / 7 / 9 |
-| SDA | 5 / 8 / 10 |
+| VCC | 1 (3.3 V, shared rail) |
+| SCL | 5 / 8 / 10 |
+| SDA | 3 / 7 / 9 |
 
-No level shifter needed (SH1106 boards are 5 V tolerant, self-luminous panels take 5 V).
+> **VCC is 3.3 V, not 5 V — use pin 1, not pin 2.** These SH1106 modules
+> are 3.3 V devices; one was fried (burn smell) when VCC landed on the
+> 5 V rail.
+
+No level shifter needed: at 3.3 V both the Pi GPIO and the module run
+the same 3.3 V logic level.
 
 ## Fresh image setup
 
@@ -68,7 +73,27 @@ RADARR_API_KEY=...
 ```
 
 Optional overrides: `PORT1_ADDR`, `PORT2_ADDR`, `PORT3_ADDR` (hex, default `0x3C`),
-`DASH_FONT` (default `font_8x8.bdf`), `DASH_ENV` (path to .env).
+`DASH_FONT` (default `font_8x8.bdf`), `DASH_ENV` (path to .env), and
+`OLED_DRIVER` (default `sh1106`, alternative `ssd1306`).
+
+## Driver selection & hardware test
+
+`pip install luma.oled` gives the 3.x API (imports from
+`luma.oled.device`); the code targets that — 2.x does not work.
+
+Some "SH1106" 1.3" modules ship a different driver IC, so the driver is
+selectable via `OLED_DRIVER` (or in `.env`). To verify wiring + driver on
+the bench, without touching Proxmox/Sonarr/Radarr:
+
+```sh
+python3 dashboard.py --test        # draws border, text, full-screen frames
+OLED_DRIVER=ssd1306 python3 dashboard.py --test
+```
+
+If a test pattern looks shifted, garbled, or half-height, the wrong driver
+is selected — try the other one. A blank screen with a good test pattern
+on another module means: check VCC (3.3 V!) and the I2C address
+(`i2cdetect -y 1/2/3`).
 
 ## Behavior
 
