@@ -97,7 +97,7 @@ on another module means: check VCC (3.3 V!) and the I2C address
 
 ## Behavior
 
-- Each screen: 2 static header rows + 6-row scrolling region, font_8x8, 1 row every 2.5 s, pause at wrap.
+- Each screen: 2 static header rows + 5-row scrolling region + a scrolling ticker line at the bottom, font_8x8, 1 row every 2.5 s, pause at wrap. Ticker: Proxmox node summary / newest import titles, scrolls ~2 px/s.
 - Proxmox screen: per node `CT:/VM:/UP:` counts then one row per guest (U=up, O=off), refresh 60 s.
 - Sonarr/Radarr screens: newest imports/grabs from `/api/v3/history` (deduped), refresh 5 min.
 - A display that's unplugged/missing is retried every minute and never blocks the others.

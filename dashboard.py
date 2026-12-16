@@ -5,7 +5,9 @@ Display 1 (i2c-1): Proxmox nodes + guests
 Display 2 (i2c-2): Sonarr recent episode imports
 Display 3 (i2c-3): Radarr recent movie imports
 
-Each screen: static header (2 rows) + scrolling region (6 rows), font_8x8 (16 cols x 8 rows).
+Each screen: static header (2 rows) + scrolling region (5 rows) + bottom ticker
+(1 row), font_8x8 (16 cols x 8 rows). The ticker scrolls horizontally at
+~2 px/s with per-screen text (node uptime summary / latest imports).
 Missing displays are skipped and retried automatically. Run as a systemd service.
 
 Driver: these 1.3" 128x64 modules are SH1106 controllers (NOT SSD1306 — SSD1306
@@ -26,8 +28,10 @@ ENV_FILE = os.environ.get("DASH_ENV", os.path.join(HERE, ".env"))
 FONT = os.environ.get("DASH_FONT", "font_8x8.bdf")
 ADDR_DEFAULT = int(os.environ.get("DASH_ADDR", "0x3C"), 16)
 COLS, ROWS = 16, 8
-HEADER_ROWS, SCROLL_ROWS = 2, 6
+HEADER_ROWS, SCROLL_ROWS, TICKER_ROWS = 2, 5, 1
 SCROLL_STEP_S = 2.5
+TICKER_STEP_PX = 1  # px per render tick (~2 px/s)
+TICKER_GAP = 4  # spaces between ticker wrap loops
 FETCH_INTERVALS = {"pve": 60, "sonarr": 300, "radarr": 300}
 CFG = {}
 try:
@@ -72,7 +76,7 @@ def fit(s, n=COLS):
 
 
 def build_pve_lines():
-    lines = []
+    lines, ticker = [], []
     nodes = [n for n in pve_json("/api2/json/cluster/status")["data"] if n.get("type") == "node"]
     for n in nodes:
         if not n.get("online"):
@@ -87,13 +91,17 @@ def build_pve_lines():
         for g in sorted(lxc + qemu, key=lambda g: g["vmid"]):
             st = "U" if g.get("status") in ("running", "paused") else "O"
             lines.append(f" {st} {g['vmid']} {fit(g.get('name', ''), 8)}")
-    return lines or ["Proxmox:", "no nodes online"]
+        ticker.append(f"{name} CT:{len(lxc)} VM:{len(qemu)} UP:{up}")
+    if not lines:
+        lines = ["Proxmox:", "no nodes online"]
+    return lines, "   ".join(ticker) or "no nodes online"
 
 
 def _recent(history_url, key, id_field, id_map, extra_getter, event_types):
-    """Build 2-row-per-item lines from /history import/grab events."""
+    """Build (lines, ticker) from /history import/grab events."""
     recs = http_json(history_url + "/api/v3/history?limit=40", key)["records"]
     lines, seen = [], set()
+    ticker = []
     for h in recs:
         if h.get("eventType") not in event_types:
             continue
@@ -106,7 +114,10 @@ def _recent(history_url, key, id_field, id_map, extra_getter, event_types):
         q = extra_getter(h)
         lines.append(fit(title))
         lines.append(fit(q or f"{dt:%m-%d %H:%M}", COLS))
-    return lines or ["no recent imports"]
+        ticker.append(f"{title} {q}".strip())
+    if not lines:
+        lines = ["no recent imports"]
+    return lines, "   ".join(ticker) or "no recent imports"
 
 
 def build_sonarr_lines():
@@ -143,6 +154,8 @@ class Screen:
         self.title = title
         self.subtitle = ""
         self.lines = []
+        self.ticker_text = ""
+        self.ticker_x = 0
         self.display = None
         self.state = "pending"  # pending | ok | down
 
@@ -176,14 +189,22 @@ class Screen:
         if self.lines:
             step = offset % (len(self.lines) + SCROLL_PAUSE_ROWS)
             visible = self.lines[step : step + SCROLL_ROWS]
-        else:
-            visible = []
         pad = [""] * (SCROLL_ROWS - len(visible))
+        # ticker: horizontal scroll on the bottom row (~2 px/s)
+        text = (self.ticker_text or "").strip()
+        w = (len(text) + TICKER_GAP) * 8
+        if w:
+            self.ticker_x = (self.ticker_x + TICKER_STEP_PX) % w
         with canvas(self.display) as drv:
             drv.text((0, 0), fit(self.title, COLS), font=FONT)
             drv.text((0, 8), fit(self.subtitle, COLS), font=FONT)
             for i, ln in enumerate(visible + pad):
                 drv.text((0, 16 + i * 8), ln, font=FONT)
+            y_ticker = (HEADER_ROWS + SCROLL_ROWS) * 8
+            if w:
+                for dx in (-self.ticker_x, -self.ticker_x + w):
+                    if dx < COLS * 8 and dx + len(text) * 8 > 0:
+                        drv.text((dx, y_ticker), text, font=FONT)
         self.display.update()
 
 
@@ -205,7 +226,7 @@ def main():
     screens = make_screens()
     data = {}
     for name in BUILDERS:
-        data[name] = {"lines": list(BUILDERS[name][1]), "ts": 0.0}
+        data[name] = {"lines": list(BUILDERS[name][1]), "ticker": "", "ts": 0.0}
     data_by_screen = {0: "pve", 1: "sonarr", 2: "radarr"}
     offset = 0
     last_tick = time.time()
@@ -219,7 +240,9 @@ def main():
             fn, _ = BUILDERS[name]
             if now - data[name]["ts"] >= FETCH_INTERVALS[name]:
                 try:
-                    data[name]["lines"] = fn()
+                    lines, ticker = fn()
+                    data[name]["lines"] = lines
+                    data[name]["ticker"] = ticker
                     data[name]["ts"] = now
                 except Exception as e:
                     log(f"{name} fetch error: {type(e).__name__}: {e}")
@@ -233,8 +256,9 @@ def main():
                 if int(now) % 60 == 0:
                     s.connect()
             s.subtitle = SUBTITLES.get(s.title, "")
-            lines = data[data_by_screen[s_i]]["lines"]
-            s.lines = lines
+            d = data[data_by_screen[s_i]]
+            s.lines = d["lines"]
+            s.ticker_text = d["ticker"]
             s.render(offset)
         time.sleep(0.5)
 
