@@ -19,15 +19,21 @@ import json
 import os
 import random
 import subprocess
-import sys
-import time
 import urllib.request
+import time
+import threading
+import sys
+from flask import Flask, request, jsonify
 from datetime import datetime, timezone
+app = Flask(__name__)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ENV_FILE = os.environ.get("DASH_ENV", os.path.join(HERE, ".env"))
-from PIL import ImageFont  # noqa: E402 (PIL ships with luma)
-FONT = ImageFont.load_default()
+try:
+    from PIL import ImageFont
+    FONT = ImageFont.load_default()
+except Exception:
+    FONT = None
 ADDR_DEFAULT = int(os.environ.get("DASH_ADDR", "0x3C"), 16)
 COLS, ROWS = 16, 8
 HEADER_ROWS, SCROLL_ROWS, TICKER_ROWS = 2, 5, 1
@@ -259,8 +265,34 @@ class Screen:
                 drv.rectangle((x, y, x + 1, y + 1), fill="white")
 
 
-SCROLL_PAUSE_ROWS = 2  # blank lines between wrap loops
 SUBTITLES = {"Proxmox:": "nodes & guests", "Sonarr TV:": "episode imports", "Radarr:": "movie imports"}
+
+@app.route('/api/screens')
+def get_screens():
+    resp = []
+    for s in screens:
+        resp.append({'port': s.port, 'addr': s.addr, 'connected': s.state == 'ok', 'title': s.title})
+    return jsonify(resp)
+
+@app.route('/api/config', methods=['GET', 'POST'])
+def get_set_config():
+    if request.method == 'GET':
+        return jsonify(config_map)
+    data = request.get_json()
+    if not isinstance(data, dict):
+        return 'Invalid data', 400
+    for k, v in data.items():
+        try:
+            port = int(k)
+            if port not in [s.port for s in screens]:
+                return f'Unknown port {port}', 400
+            if v not in BUILDERS:
+                return f'Invalid output {v}', 400
+            config_map[port] = v
+        except Exception as e:
+            return str(e), 400
+    return jsonify(config_map)
+screens = []
 
 
 def make_screens():
@@ -268,17 +300,21 @@ def make_screens():
     for port in (1, 2, 3):
         env_port = os.environ.get(f"PORT{port}_ADDR") or CFG.get(f"PORT{port}_ADDR")
         addr = int(env_port, 16) if env_port else ADDR_DEFAULT
-        title = ("PROXMOX", "SONARR TV", "RADARR")[port - 1]
-        screens.append(Screen(port, addr, title))
+        screens.append(Screen(port, addr, ""))
     return screens
 
 
 def main():
     screens = make_screens()
+    # Assign titles per current config mapping
+    for s in screens:
+        output = config_map.get(s.port, 'pve')
+        s.title = SUBTITLES.get(output, output)
+    # Data per screen mapping index -> output key
+    data_by_screen = {i: config_map.get(s.port, 'pve') for i, s in enumerate(screens)}
     data = {}
     for name in BUILDERS:
         data[name] = {"lines": list(BUILDERS[name][1]), "ticker": "", "ts": 0.0}
-    data_by_screen = {0: "pve", 1: "sonarr", 2: "radarr"}
     offset = 0
     last_tick = time.time()
 
@@ -349,4 +385,6 @@ if __name__ == "__main__":
     if "--test" in sys.argv:
         test_mode()
     else:
+        # start API server in background thread
+        threading.Thread(target=app.run, kwargs={'host':'0.0.0.0','port':8000}, daemon=True).start()
         main()
