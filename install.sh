@@ -3,7 +3,7 @@
 set -e
 sudo apt update
 sudo apt install -y i2c-tools python3-venv python3-pip
-DIR=/home/mims1979/oled-dashboard
+DIR=/home/mims1979/raspberry-oled-dashboard
 mkdir -p "$DIR"
 cp dashboard.py "$DIR/"
 cp .env.example "$DIR/.env.example"

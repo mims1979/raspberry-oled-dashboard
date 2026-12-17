@@ -6,9 +6,10 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=mims1979
-WorkingDirectory=/home/mims1979/oled-dashboard
-ExecStart=/home/mims1979/oled-dashboard/venv/bin/python /home/mims1979/oled-dashboard/dashboard.py
-Restart=on-failure
+WorkingDirectory=/home/mims1979/raspberry-oled-dashboard
+EnvironmentFile=/home/mims1979/raspberry-oled-dashboard/.env
+ExecStart=/home/mims1979/raspberry-oled-dashboard/venv/bin/python /home/mims1979/raspberry-oled-dashboard/dashboard.py
+Restart=always
 RestartSec=5
 
 [Install]
