@@ -51,6 +51,13 @@ except FileNotFoundError:
 DRIVER = os.environ.get("OLED_DRIVER", CFG.get("OLED_DRIVER", "sh1106")).strip().lower()
 if DRIVER not in ("sh1106", "ssd1306"):
     raise SystemExit(f"OLED_DRIVER must be sh1106 or ssd1306 (got {DRIVER!r})")
+# luma's sh1106 init sets contrast 0x7F, which is nearly invisible on these
+# modules; a known-good standalone script sets 255. Override via OLED_CONTRAST.
+_raw_contrast = os.environ.get("OLED_CONTRAST", CFG.get("OLED_CONTRAST", "255"))
+try:
+    CONTRAST = int(_raw_contrast)
+except ValueError:
+    raise SystemExit(f"OLED_CONTRAST must be an integer (got {_raw_contrast!r})")
 
 
 def log(msg):
@@ -174,6 +181,10 @@ class Screen:
             cls = {"sh1106": sh1106, "ssd1306": ssd1306}[DRIVER]
             serial = i2c(port=self.port, address=self.addr)
             display = cls(serial, width=128, height=64)
+            # luma's sh1106 init leaves contrast at 0x7F — nearly invisible on
+            # these Hosyond modules; a known-good script sets 255.
+            display.contrast(CONTRAST)
+            display.show()
             # blank frame to confirm the device answers
             from luma.core.render import canvas
             with canvas(display) as drv:
