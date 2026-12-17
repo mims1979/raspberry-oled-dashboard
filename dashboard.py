@@ -25,12 +25,8 @@ from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ENV_FILE = os.environ.get("DASH_ENV", os.path.join(HERE, ".env"))
-FONT_PATH = os.environ.get("DASH_FONT", os.path.join(HERE, "fonts", "font_8x8.font"))
-from luma.core import bitmap_font as _bf  # noqa: E402 (luma is a hard dependency)
-try:
-    FONT = _bf.load(FONT_PATH)
-except Exception as e:
-    raise SystemExit(f"cannot load font {FONT_PATH}: {e} (rebuild with scripts/build_font.py)") from e
+from PIL import ImageFont  # noqa: E402 (PIL ships with luma)
+FONT = ImageFont.load_default()
 ADDR_DEFAULT = int(os.environ.get("DASH_ADDR", "0x3C"), 16)
 COLS, ROWS = 16, 8
 HEADER_ROWS, SCROLL_ROWS, TICKER_ROWS = 2, 5, 1
@@ -181,14 +177,13 @@ class Screen:
             cls = {"sh1106": sh1106, "ssd1306": ssd1306}[DRIVER]
             serial = i2c(port=self.port, address=self.addr)
             display = cls(serial, width=128, height=64)
-            # luma's sh1106 init leaves contrast at 0x7F — nearly invisible on
-            # these Hosyond modules; a known-good script sets 255.
-            display.contrast(CONTRAST)
+            # match the known-good script's order: show() then contrast(255)
             display.show()
+            display.contrast(CONTRAST)
             # blank frame to confirm the device answers
             from luma.core.render import canvas
             with canvas(display) as drv:
-                drv.text((0, 0), " " * COLS, font=FONT)
+                drv.text((0, 0), " " * COLS, font=FONT, fill="white")
             self.display = display
             self.state = "ok"
             log(f"screen {self.title} attached (i2c-{self.port} @{self.addr:#04x})")
@@ -213,15 +208,15 @@ class Screen:
         if w:
             self.ticker_x = (self.ticker_x + TICKER_STEP_PX) % w
         with canvas(self.display) as drv:
-            drv.text((0, 0), fit(self.title, COLS), font=FONT)
-            drv.text((0, 8), fit(self.subtitle, COLS), font=FONT)
+            drv.text((0, 0), fit(self.title, COLS), font=FONT, fill="white")
+            drv.text((0, 8), fit(self.subtitle, COLS), font=FONT, fill="white")
             for i, ln in enumerate(visible + pad):
-                drv.text((0, 16 + i * 8), ln, font=FONT)
+                drv.text((0, 16 + i * 8), ln, font=FONT, fill="white")
             y_ticker = (HEADER_ROWS + SCROLL_ROWS) * 8
             if w:
                 for dx in (-self.ticker_x, -self.ticker_x + w):
                     if dx < COLS * 8 and dx + len(text) * 8 > 0:
-                        drv.text((dx, y_ticker), text, font=FONT)
+                        drv.text((dx, y_ticker), text, font=FONT, fill="white")
 
 
 SCROLL_PAUSE_ROWS = 2  # blank lines between wrap loops
@@ -247,7 +242,7 @@ def main():
     offset = 0
     last_tick = time.time()
 
-    log(f"dashboard starting: font={FONT_PATH}, screens={[s.title for s in screens]}")
+    log(f"dashboard starting: font=default, screens={[s.title for s in screens]}")
     while True:
         now = time.time()
         # fetch (staggered)
@@ -294,7 +289,7 @@ def test_pattern(display):
         drv.line([(0, 0), (0, ROWS * 8 - 1)], fill="white")
         drv.line([(COLS * 8 - 1, 0), (COLS * 8 - 1, ROWS * 8 - 1)], fill="white")
         for page in range(ROWS):
-            drv.text((4, page * 8), f"p{page} ABCdef 0123", font=FONT)
+            drv.text((4, page * 8), f"p{page} ABCdef 0123", font=FONT, fill="white")
 
 
 def test_mode():
