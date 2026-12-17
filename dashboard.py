@@ -41,6 +41,7 @@ SCROLL_STEP_S = 2.5
 TICKER_STEP_PX = 1  # px per render tick (~2 px/s)
 TICKER_GAP = 4  # spaces between ticker wrap loops
 SCREENSAVER_S = int(os.environ.get("DASH_SAVER", "30"))  # seconds per wrap loop
+SCROLL_PAUSE_ROWS = 6  # extra render ticks of pause at each scroll wrap
 FETCH_INTERVALS = {"pve": 60, "sonarr": 300, "radarr": 300}
 CFG = {}
 try:
@@ -267,6 +268,8 @@ class Screen:
 
 SUBTITLES = {"Proxmox:": "nodes & guests", "Sonarr TV:": "episode imports", "Radarr:": "movie imports"}
 
+config_map = {1: "pve", 2: "sonarr", 3: "radarr"}
+
 @app.route('/api/screens')
 def get_screens():
     resp = []
@@ -305,6 +308,7 @@ def make_screens():
 
 
 def main():
+    global screens
     screens = make_screens()
     # Assign titles per current config mapping
     for s in screens:
