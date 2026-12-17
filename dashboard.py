@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ENV_FILE = os.environ.get("DASH_ENV", os.path.join(HERE, ".env"))
-FONT_PATH = os.environ.get("DASH_FONT", os.path.join(HERE, "font_8x8.font"))
+FONT_PATH = os.environ.get("DASH_FONT", os.path.join(HERE, "fonts", "font_8x8.font"))
 from luma.core import bitmap_font as _bf  # noqa: E402 (luma is a hard dependency)
 try:
     FONT = _bf.load(FONT_PATH)
@@ -163,6 +163,7 @@ class Screen:
         self.ticker_x = 0
         self.display = None
         self.state = "pending"  # pending | ok | down
+        self.next_connect = 0.0
 
     def connect(self):
         if self.display is not None:
@@ -210,7 +211,6 @@ class Screen:
                 for dx in (-self.ticker_x, -self.ticker_x + w):
                     if dx < COLS * 8 and dx + len(text) * 8 > 0:
                         drv.text((dx, y_ticker), text, font=FONT)
-        self.display.update()
 
 
 SCROLL_PAUSE_ROWS = 2  # blank lines between wrap loops
@@ -258,7 +258,8 @@ def main():
         # render / retry connections
         for s_i, s in enumerate(screens):
             if s.state != "ok":
-                if int(now) % 60 == 0:
+                if now >= s.next_connect:
+                    s.next_connect = now + 60
                     s.connect()
             s.subtitle = SUBTITLES.get(s.title, "")
             d = data[data_by_screen[s_i]]
@@ -269,22 +270,20 @@ def main():
 
 
 def test_pattern(display):
-    """Draw a verification pattern: border, all 8 pages of text, full frame.
-    With the WRONG driver class (e.g. ssd1306 on an SH1106 chip) the pattern
-    renders shifted or as garbage - that is how you identify the IC."""
+    """Draw a verification pattern: full white frame, then a border + all
+    8 text pages. Leaves readable text on screen. With the WRONG driver
+    class (e.g. ssd1306 on an SH1106 chip) the text renders shifted/garbled."""
     from luma.core.render import canvas
     with canvas(display) as drv:
-        drv.line((0, 0), (COLS * 8 - 1, 0), fill=True)
-        drv.line((0, ROWS * 8 - 1), (COLS * 8 - 1, ROWS * 8 - 1), fill=True)
-        drv.line((0, 0), (0, ROWS * 8 - 1), fill=True)
-        drv.line((COLS * 8 - 1, 0), (COLS * 8 - 1, ROWS * 8 - 1), fill=True)
-        for page in range(ROWS):
-            drv.text((8, page * 8), f"p{page}", font=FONT)
-    display.update()
-    time.sleep(2)
+        drv.rectangle((0, 0, COLS * 8 - 1, ROWS * 8 - 1), fill="white")
+    time.sleep(1)
     with canvas(display) as drv:
-        drv.rectangle((0, 0, COLS * 8 - 1, ROWS * 8 - 1), fill=True)
-    display.update()
+        drv.line([(0, 0), (COLS * 8 - 1, 0)], fill="white")
+        drv.line([(0, ROWS * 8 - 1), (COLS * 8 - 1, ROWS * 8 - 1)], fill="white")
+        drv.line([(0, 0), (0, ROWS * 8 - 1)], fill="white")
+        drv.line([(COLS * 8 - 1, 0), (COLS * 8 - 1, ROWS * 8 - 1)], fill="white")
+        for page in range(ROWS):
+            drv.text((4, page * 8), f"p{page} ABCdef 0123", font=FONT)
 
 
 def test_mode():
