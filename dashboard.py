@@ -25,7 +25,12 @@ from datetime import datetime, timezone
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ENV_FILE = os.environ.get("DASH_ENV", os.path.join(HERE, ".env"))
-FONT = os.environ.get("DASH_FONT", "font_8x8.bdf")
+FONT_PATH = os.environ.get("DASH_FONT", os.path.join(HERE, "font_8x8.font"))
+from luma.core import bitmap_font as _bf  # noqa: E402 (luma is a hard dependency)
+try:
+    FONT = _bf.load(FONT_PATH)
+except Exception as e:
+    raise SystemExit(f"cannot load font {FONT_PATH}: {e} (rebuild with scripts/build_font.py)") from e
 ADDR_DEFAULT = int(os.environ.get("DASH_ADDR", "0x3C"), 16)
 COLS, ROWS = 16, 8
 HEADER_ROWS, SCROLL_ROWS, TICKER_ROWS = 2, 5, 1
@@ -231,7 +236,7 @@ def main():
     offset = 0
     last_tick = time.time()
 
-    log(f"dashboard starting: fonts={FONT}, screens={[s.title for s in screens]}")
+    log(f"dashboard starting: font={FONT_PATH}, screens={[s.title for s in screens]}")
     while True:
         now = time.time()
         # fetch (staggered)
