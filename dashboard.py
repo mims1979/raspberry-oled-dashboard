@@ -17,6 +17,7 @@ Verify with:  python3 dashboard.py --test
 """
 import json
 import os
+import random
 import subprocess
 import sys
 import time
@@ -33,6 +34,7 @@ HEADER_ROWS, SCROLL_ROWS, TICKER_ROWS = 2, 5, 1
 SCROLL_STEP_S = 2.5
 TICKER_STEP_PX = 1  # px per render tick (~2 px/s)
 TICKER_GAP = 4  # spaces between ticker wrap loops
+SCREENSAVER_S = int(os.environ.get("DASH_SAVER", "30"))  # seconds per wrap loop
 FETCH_INTERVALS = {"pve": 60, "sonarr": 300, "radarr": 300}
 CFG = {}
 try:
@@ -164,6 +166,9 @@ class Screen:
         self.lines = []
         self.ticker_text = ""
         self.ticker_x = 0
+        self.saver_until = 0.0
+        self.snow = None
+        self._last_step = None
         self.display = None
         self.state = "pending"  # pending | ok | down
         self.next_connect = 0.0
@@ -197,9 +202,20 @@ class Screen:
         if self.state != "ok" or self.display is None:
             return
         from luma.core.render import canvas
+        now = time.time()
+        if now < self.saver_until:
+            self._render_saver()
+            return
         visible = []
         if self.lines:
             step = offset % (len(self.lines) + SCROLL_PAUSE_ROWS)
+            # wrap of the scroll loop -> screensaver for SCREENSAVER_S
+            if self._last_step is not None and self._last_step != 0 and step == 0:
+                self.saver_until = now + SCREENSAVER_S
+                W, H = COLS * 8, ROWS * 8
+                self.snow = [[random.randrange(W), random.randrange(H),
+                               10 + random.random() * 12] for _ in range(36)]
+            self._last_step = step
             visible = self.lines[step : step + SCROLL_ROWS]
         pad = [""] * (SCROLL_ROWS - len(visible))
         # ticker: horizontal scroll on the bottom row (~2 px/s)
@@ -217,6 +233,30 @@ class Screen:
                 for dx in (-self.ticker_x, -self.ticker_x + w):
                     if dx < COLS * 8 and dx + len(text) * 8 > 0:
                         drv.text((dx, y_ticker), text, font=FONT, fill="white")
+
+    def _render_saver(self):
+        """Christmas tree + falling snow, shown for SCREENSAVER_S after each
+        scroll-loop wrap. Tree is solid horizontal lines (cheap, no polygon
+        reliance); snowflakes are 2x2 flakes that wrap to the top."""
+        from luma.core.render import canvas
+        W, H = COLS * 8, ROWS * 8
+        cx, top, base, base_half = W // 2, 4, 48, 32
+        if self.snow is None:
+            self.snow = [[random.randrange(W), random.randrange(H),
+                           10 + random.random() * 12] for _ in range(36)]
+        with canvas(self.display) as drv:
+            for y in range(top, base + 1):
+                half = int((y - top) * base_half / (base - top))
+                drv.line([(cx - half, y), (cx + half, y)], fill="white")
+            drv.rectangle((cx - 3, base + 1, cx + 3, base + 8), fill="white")
+            drv.line([(0, H - 1), (W - 1, H - 1)], fill="white")
+            for fl in self.snow:  # flake = [x, y, px/s]
+                fl[1] += fl[2] * 0.5
+                if fl[1] >= H:
+                    fl[1] -= H
+                    fl[0] = random.randrange(W)
+                x, y = int(fl[0]), int(fl[1])
+                drv.rectangle((x, y, x + 1, y + 1), fill="white")
 
 
 SCROLL_PAUSE_ROWS = 2  # blank lines between wrap loops
