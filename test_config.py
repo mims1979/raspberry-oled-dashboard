@@ -24,9 +24,13 @@ print('ep2:', dash._episode_parts('Severance.U.S01E04.Remastered.2160p.WEB-DL.DD
 print('movie:', dash._clean_movie('Proxies.2026.1080p.WEBRip.mkv'))
 print('movie2:', dash._clean_movie('Dune.Part.2.2024.2160p.WEB-DL.HDR10.x265-Remux.mkv'))
 
-# config persistence round-trip
+# config persistence round-trip. The test mutates the live config.json, so
+# snapshot the production file first and restore it byte-for-byte at the end.
+import json as _json
+_orig_raw = None
 if os.path.exists(dash.CONFIG_FILE):
-    os.remove(dash.CONFIG_FILE)
+    _orig_raw = open(dash.CONFIG_FILE).read()
+os.remove(dash.CONFIG_FILE)
 dash.config_map[1] = "sonarr"
 dash.config_map[2] = "sonarr"  # stacked
 dash.config_map[3] = "saver"   # saver-only display
@@ -67,15 +71,19 @@ with dash.app.test_request_context('/api/config', method='POST', json={"screens"
     r4 = dash.get_set_config()
 assert r4.get_json()["screens"]["2"] == "saver"
 assert r4.get_json()["savers"]["2"] == "jiggle"
-# invalid saver style rejected
+# invalid saver style rejected (raw handler returns a (msg, status) tuple)
 with dash.app.test_request_context('/api/config', method='POST', json={"savers": {"1": "nope"}}):
     r5 = dash.get_set_config()
-assert r5.status_code == 400
+assert r5[1] == 400, r5
 
-# restore production defaults before we finish
-dash.config_map = {1: "pve", 2: "sonarr", 3: "radarr"}
-dash.saver_map = {}
-dash.settings = dict(dash.DEFAULT_SETTINGS)
-dash._save_config()
-print('restored defaults:', open(dash.CONFIG_FILE).read())
+# restore the production config byte-for-byte (test mutated the live file)
+if _orig_raw is None:
+    dash.config_map = {1: "pve", 2: "sonarr", 3: "radarr"}
+    dash.saver_map = {}
+    dash.settings = dict(dash.DEFAULT_SETTINGS)
+    dash._save_config()
+else:
+    with open(dash.CONFIG_FILE, "w") as fh:
+        fh.write(_orig_raw)
+print('restored config:', open(dash.CONFIG_FILE).read())
 print('ALL TESTS PASS')
