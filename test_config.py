@@ -1,0 +1,68 @@
+import sys, types, os
+d = sys.argv[1] if len(sys.argv) > 1 else '/home/mims1979/raspberry-oled-dashboard'
+sys.path.insert(0, d)
+for name in ('luma', 'luma.oled', 'luma.core', 'luma.core.render', 'luma.core.serial', 'luma.core.device'):
+    sys.modules.setdefault(name, types.ModuleType(name))
+sys.modules['luma.core.render'].canvas = None
+sys.modules['luma.core.serial'].i2c = types.ModuleType('i2c')
+os.chdir(d)
+
+import importlib
+dash = importlib.import_module('dashboard')
+print('import ok; font:', dash.FONT, 'size:', dash.FONT_SIZE, 'pitch:', dash.PITCH, 'rows:', dash.SCROLL_ROWS, 'cols:', dash.COLS, 'arrow_w:', dash.ARROW_W)
+
+f = dash.fit
+a = f('guest 901 with a fairly long name for the cluster')
+print('fit:', repr(a), dash.FONT.getlength(a), '<= 126')
+print('fit2:', repr(f('proxmox: 2 nodes up, 12 guests total, cpu avg 12%, load 0.35')))
+print('fit3:', repr(f('CT:3 VM:1 UP:45d')))
+print('arrow:', repr(dash.arrow_line(dash.ARROW_UP, '104 my-very-long-guest-name-here-for-testing')))
+
+p = dash._episode_parts('The.Expanse.S06E09.WEBRip.1080p.mkv')
+print('ep:', p)
+print('ep2:', dash._episode_parts('Severance.U.S01E04.Remastered.2160p.WEB-DL.DDP5.1.x265.mkv'))
+print('movie:', dash._clean_movie('Proxies.2026.1080p.WEBRip.mkv'))
+print('movie2:', dash._clean_movie('Dune.Part.2.2024.2160p.WEB-DL.HDR10.x265-Remux.mkv'))
+
+# config persistence round-trip
+if os.path.exists(dash.CONFIG_FILE):
+    os.remove(dash.CONFIG_FILE)
+dash.config_map[1] = "sonarr"
+dash.config_map[2] = "sonarr"  # stacked
+dash.config_map[3] = "off"
+dash.settings["saver_on"] = False
+dash.settings["saver_s"] = 60.0
+dash.settings["scroll_step_s"] = 0.6
+dash._save_config()
+raw = open(dash.CONFIG_FILE).read()
+print('config.json:', raw)
+assert '"saver_on": false' in raw
+
+# reload simulation: new load
+import json
+sc, st = dash._load_config()
+assert sc == {1: "sonarr", 2: "sonarr", 3: "off"}, sc
+assert st["saver_on"] is False and st["saver_s"] == 60.0 and st["scroll_step_s"] == 0.6, st
+print('config round-trip ok')
+
+# API handlers via test client
+with dash.app.test_request_context('/api/config', method='POST', json={"screens": {"1": "radarr", "3": "pve"}, "settings": {"saver_on": True, "fetch_pve": 10}}):
+    r = dash.get_set_config()
+    body = r.get_json()
+print('api post:', body)
+assert body["screens"] == {"1": "radarr", "2": "sonarr", "3": "pve"}
+assert body["settings"]["saver_on"] is True and body["settings"]["fetch_pve"] == 10.0
+with dash.app.test_request_context('/api/config', method='GET'):
+    r2 = dash.get_set_config()
+print('api get ok:', r2.get_json()["screens"])
+# legacy flat mapping still works
+with dash.app.test_request_context('/api/config', method='POST', json={"1": "off"}):
+    r3 = dash.get_set_config()
+assert r3.get_json()["screens"]["1"] == "off"
+
+# restore production defaults before we finish
+dash.config_map = {1: "pve", 2: "sonarr", 3: "radarr"}
+dash.settings = dict(dash.DEFAULT_SETTINGS)
+dash._save_config()
+print('restored defaults:', open(dash.CONFIG_FILE).read())
+print('ALL TESTS PASS')

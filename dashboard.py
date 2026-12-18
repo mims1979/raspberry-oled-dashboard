@@ -21,6 +21,7 @@ Verify with:  python3 dashboard.py --test
 import json
 import os
 import random
+import re
 import subprocess
 import urllib.request
 import time
@@ -67,7 +68,7 @@ SCROLL_ROWS = max(1, HEIGHT // PITCH - HEADER_ROWS)
 # Char budget: assume each char is FONT_SIZE px wide (DejaVu's actual
 # advance is ~0.6x that), so fit() can never overflow the 128px width.
 COLS = max(4, WIDTH // FONT_SIZE)
-ARROW_COLS = max(6, (WIDTH - 10) // FONT_SIZE)
+ARROW_W = WIDTH - 12  # px budget for text next to the arrow margin
 
 
 def _load_font(name, size):
@@ -117,9 +118,23 @@ def pve_json(path):
     return json.loads(out.stdout)
 
 
-def fit(s, n=COLS):
+def fit(s, w=None, font=None):
+    """Truncate to a pixel budget using the TTF's real metrics, so a line
+    fills the display width instead of a conservative char count."""
     s = (s or "").strip()
-    return s if len(s) <= n else s[: n - 1] + "."
+    if not s:
+        return ""
+    f = font or FONT
+    limit = WIDTH - 2 if w is None else w
+    if f is None or not hasattr(f, "getlength"):
+        n = max(4, int(limit / max(1, FONT_SIZE * 0.6)))
+        return s if len(s) <= n else s[: n - 1] + "."
+    if f.getlength(s) <= limit:
+        return s
+    for i in range(len(s), 0, -1):
+        if f.getlength(s[:i] + "…") <= limit:
+            return s[:i] + "…"
+    return "…"
 
 
 ARROW_UP = "\u25b2"    # filled triangle, points up
@@ -130,7 +145,7 @@ def arrow_line(marker, text):
     """Line prefixed with a status marker. The renderer strips the marker
     and draws the triangle itself (crisp at any size, no glyph needed in
     the font), then draws the remaining text after the arrow column."""
-    return marker + fit(text, ARROW_COLS)
+    return marker + fit(text, ARROW_W)
 
 
 def build_pve_lines():
@@ -148,51 +163,81 @@ def build_pve_lines():
         lines.append(fit(f"CT:{len(lxc)} VM:{len(qemu)} UP:{up}"))
         for g in sorted(lxc + qemu, key=lambda g: g["vmid"]):
             m = ARROW_UP if g.get("status") in ("running", "paused") else ARROW_DOWN
-            lines.append(arrow_line(m, f"{g['vmid']} {fit(g.get('name', ''), 8)}"))
+            lines.append(arrow_line(m, f"{g['vmid']} {g.get('name', '')}"))
     if not lines:
         lines = ["Proxmox:", "no nodes online"]
     return lines
 
 
-def _recent(history_url, key, id_field, id_map, extra_getter, event_types):
-    """Build scroll lines from /history import/grab events."""
-    recs = http_json(history_url + "/api/v3/history?limit=40", key)["records"]
+def _episode_parts(fname):
+    """'Show - S06E09 - Title WEBDL-1080p.mkv' -> (season, episode, title)."""
+    m = re.search(r"S(\d{1,2})E(\d{1,3})", fname, re.I)
+    if not m:
+        return None
+    after = fname[m.end():]
+    title = " ".join(
+        t for t in after.split()
+        if not re.match(r"^(\d+p|4k|h\.?26[45]|x26[45]|web(dl|rip)?|hdr(10)?|dvdrip|hdtv|bluray|blu-ray|remix|ddp5\.1|atmos)$", t, re.I)
+    )
+    return int(m.group(1)), int(m.group(2)), title
+
+
+def _clean_movie(fname):
+    """'Proxies.2026.1080p.WEBRip.mkv' -> 'Proxies' (title only, fallback)."""
+    base = fname.split("/")[-1].rsplit(".", 1)[0] if "." in fname.split("/")[-1] else fname
+    base = re.sub(r"[(\[]\s*\d{4}\s*[)\]]", "", base)
+    parts = re.split(r"[._ ]+", base)
+    kept = [p for p in parts
+            if p and not re.match(r"^(\d{4}|\d+p|4k|h\.?26[45]|x26[45]|web(dl|rip)?|hdr(10)?|dvdrip|hdtv|bluray|blu-ray|remix|ddp5\.1|atmos)$", p, re.I)]
+    return " ".join(kept) or base
+
+
+def build_sonarr_lines():
+    """Lines: series title, then SxxExx + episode name for each recent import."""
+    series = http_json(CFG["SONARR_URL"] + "/api/v3/series", CFG["SONARR_API_KEY"])
+    id_map = {s["id"]: s["title"] for s in series}
+    hist = http_json(CFG["SONARR_URL"] + "/api/v3/history?limit=30", CFG["SONARR_API_KEY"])
+    recs = hist["records"] if isinstance(hist, dict) else hist
     lines, seen = [], set()
     for h in recs:
-        if h.get("eventType") not in event_types:
+        if h.get("eventType") not in ("episodeImported", "downloadFolderImported"):
             continue
-        rid = h.get(id_field)
-        if rid in seen:
+        eid = h.get("episodeId")
+        if eid in seen:
             continue
-        seen.add(rid)
-        title = id_map.get(rid, f"#{rid}")
-        dt = datetime.fromisoformat(h["date"].replace("Z", "+00:00")).astimezone(timezone.utc)
-        q = extra_getter(h)
-        lines.append(arrow_line(ARROW_UP, title))
-        lines.append(fit(q or f"{dt:%m-%d %H:%M}", COLS))
+        seen.add(eid)
+        lines.append(arrow_line(ARROW_UP, id_map.get(h.get("seriesId"), f"#{h.get('seriesId')}")))
+        fname = (h.get("data") or {}).get("importedPath") or h.get("sourceTitle") or ""
+        parts = _episode_parts(fname.split("/")[-1])
+        if parts:
+            ssn, epp, title = parts
+            lines.append(f"S{ssn:02d}E{epp:02d}" + (f" - {title}" if title else ""))
+        else:
+            lines.append(fit(fname.split("/")[-1]))
     if not lines:
         lines = ["no recent imports"]
     return lines
 
 
-def build_sonarr_lines():
-    series = http_json(CFG["SONARR_URL"] + "/api/v3/series", CFG["SONARR_API_KEY"])
-    id_map = {s["id"]: s["title"] for s in series}
-    return _recent(
-        CFG["SONARR_URL"], CFG["SONARR_API_KEY"], "seriesId", id_map,
-        lambda h: h.get("quality", {}).get("quality", {}).get("name", ""),
-        {"episodeImported", "grabbed"},
-    )
-
-
 def build_radarr_lines():
+    """Lines: one per recent import — just the movie title."""
     movies = http_json(CFG["RADARR_URL"] + "/api/v3/movie", CFG["RADARR_API_KEY"])
     id_map = {m["id"]: m["title"] for m in movies}
-    return _recent(
-        CFG["RADARR_URL"], CFG["RADARR_API_KEY"], "movieId", id_map,
-        lambda h: h.get("quality", {}).get("quality", {}).get("name", ""),
-        {"movieImported", "downloadFolderImported", "grabbed"},
-    )
+    hist = http_json(CFG["RADARR_URL"] + "/api/v3/history?limit=30", CFG["RADARR_API_KEY"])
+    recs = hist["records"] if isinstance(hist, dict) else hist
+    lines, seen = [], set()
+    for h in recs:
+        if h.get("eventType") not in ("movieImported", "downloadFolderImported"):
+            continue
+        mid = h.get("movieId")
+        if mid in seen:
+            continue
+        seen.add(mid)
+        title = id_map.get(mid) or _clean_movie(h.get("sourceTitle") or "")
+        lines.append(arrow_line(ARROW_UP, title))
+    if not lines:
+        lines = ["no recent imports"]
+    return lines
 
 
 BUILDERS = {
@@ -268,9 +313,10 @@ class Screen:
         visible = []
         if self.lines:
             step = offset % (len(self.lines) + SCROLL_PAUSE_ROWS)
-            # wrap of the scroll loop -> screensaver for SCREENSAVER_S
-            if self._last_step is not None and self._last_step != 0 and step == 0:
-                self.saver_until = now + SCREENSAVER_S
+            # wrap of the scroll loop -> screensaver, if enabled
+            if (self._last_step is not None and self._last_step != 0
+                    and step == 0 and settings["saver_on"]):
+                self.saver_until = now + settings["saver_s"]
                 W, H = WIDTH, HEIGHT
                 self.snow = [[random.randrange(W), random.randrange(H),
                                10 + random.random() * 12] for _ in range(36)]
@@ -279,8 +325,8 @@ class Screen:
         pad = [""] * (SCROLL_ROWS - len(visible))
         scroll_y = HEADER_ROWS * PITCH
         with canvas(self.display) as drv:
-            drv.text((0, 0), fit(self.title, COLS), font=FONT_BOLD, fill="white")
-            drv.text((0, PITCH), fit(self.subtitle, COLS), font=FONT, fill="white")
+            drv.text((0, 0), fit(self.title, font=FONT_BOLD), fill="white")
+            drv.text((0, PITCH), fit(self.subtitle), fill="white")
             for i, ln in enumerate(visible + pad):
                 y = scroll_y + i * PITCH
                 if ln[:1] in (ARROW_UP, ARROW_DOWN):
@@ -317,9 +363,63 @@ class Screen:
 TITLES = {"pve": "Proxmox:", "sonarr": "Sonarr TV:", "radarr": "Radarr:", "off": ""}
 SUBTITLES = {"pve": "nodes & guests", "sonarr": "episode imports", "radarr": "movie imports", "off": ""}
 
-config_map = {1: "pve", 2: "sonarr", 3: "radarr"}
+# Persistent config: per-port page mapping + runtime settings, stored as
+# config.json next to dashboard.py (not committed). /api/config reads and
+# writes it, so changes survive reboots and process restarts.
+CONFIG_FILE = os.path.join(HERE, "config.json")
+DEFAULT_SETTINGS = {
+    "scroll_step_s": SCROLL_STEP_S,       # seconds per scroll step
+    "saver_on": True,                     # screensaver after each full scroll loop
+    "saver_s": SCREENSAVER_S,             # seconds the screensaver stays up
+    "fetch_pve": FETCH_INTERVALS["pve"],  # data refresh intervals
+    "fetch_sonarr": FETCH_INTERVALS["sonarr"],
+    "fetch_radarr": FETCH_INTERVALS["radarr"],
+}
 
-config_map = {1: "pve", 2: "sonarr", 3: "radarr"}
+
+def _load_config():
+    screens_map, settings = {}, dict(DEFAULT_SETTINGS)
+    try:
+        with open(CONFIG_FILE) as fh:
+            saved = json.load(fh)
+        for k, v in (saved.get("screens") or {}).items():
+            try:
+                port = int(k)
+            except (TypeError, ValueError):
+                continue
+            if port in (1, 2, 3) and (v in BUILDERS or v == "off"):
+                screens_map[port] = v
+        for k, v in (saved.get("settings") or {}).items():
+            if k not in DEFAULT_SETTINGS:
+                continue
+            try:
+                v = bool(v) if isinstance(DEFAULT_SETTINGS[k], bool) else float(v)
+                if not 0 <= v < 1e6:
+                    raise ValueError
+                settings[k] = v
+            except (TypeError, ValueError):
+                continue
+    except Exception:
+        pass
+    for p in (1, 2, 3):
+        screens_map.setdefault(p, "pve")
+    return screens_map, settings
+
+
+config_map, settings = _load_config()
+
+
+def _save_config():
+    try:
+        tmp = CONFIG_FILE + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump({
+                "screens": {str(k): v for k, v in config_map.items()},
+                "settings": settings,
+            }, fh, indent=2)
+        os.replace(tmp, CONFIG_FILE)
+    except Exception as e:
+        log(f"config save failed: {e}")
 
 @app.route('/api/screens')
 def get_screens():
@@ -331,21 +431,42 @@ def get_screens():
 @app.route('/api/config', methods=['GET', 'POST'])
 def get_set_config():
     if request.method == 'GET':
-        return jsonify(config_map)
-    data = request.get_json()
+        return jsonify({
+            "screens": {str(k): v for k, v in config_map.items()},
+            "settings": settings,
+        })
+    data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return 'Invalid data', 400
-    for k, v in data.items():
+    # Accept either {"screens": {...}, "settings": {...}} or a legacy flat
+    # {"1": "pve", "2": "off", ...} mapping.
+    screens_in = data.get("screens") if isinstance(data.get("screens"), dict) else data
+    settings_in = data.get("settings") if isinstance(data.get("settings"), dict) else {}
+    for k, v in screens_in.items():
         try:
             port = int(k)
-            if port not in [s.port for s in screens]:
+            if port not in (1, 2, 3):
                 return f'Unknown port {port}', 400
             if v not in BUILDERS and v != "off":
                 return f'Invalid output {v}', 400
             config_map[port] = v
-        except Exception as e:
-            return str(e), 400
-    return jsonify(config_map)
+        except (TypeError, ValueError):
+            return f'Invalid port {k}', 400
+    for k, v in settings_in.items():
+        if k not in DEFAULT_SETTINGS:
+            return f'Unknown setting {k}', 400
+        try:
+            v = bool(v) if isinstance(DEFAULT_SETTINGS[k], bool) else float(v)
+            if not 0 <= v < 1e6:
+                raise ValueError
+            settings[k] = v
+        except (TypeError, ValueError):
+            return f'Invalid value for setting {k}', 400
+    _save_config()
+    return jsonify({
+        "screens": {str(k): v for k, v in config_map.items()},
+        "settings": settings,
+    })
 screens = []
 
 
@@ -376,14 +497,14 @@ def main():
             if name == "off":
                 continue
             fn, _ = BUILDERS[name]
-            if now - data[name]["ts"] >= FETCH_INTERVALS[name]:
+            if now - data[name]["ts"] >= settings[f"fetch_{name}"]:
                 try:
                     data[name]["lines"] = fn()
                     data[name]["ts"] = now
                 except Exception as e:
                     log(f"{name} fetch error: {type(e).__name__}: {e}")
         # scroll tick
-        if now - last_tick >= SCROLL_STEP_S:
+        if now - last_tick >= settings["scroll_step_s"]:
             offset += 1
             last_tick = now
         # render / retry connections
