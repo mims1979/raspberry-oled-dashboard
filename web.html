@@ -67,7 +67,7 @@ legend { font-size: 0.85rem; color: #8b93a1; margin-bottom: 6px; }
 <script>
 const PAGES = [["pve","PVE"],["sonarr","Sonarr TV"],["radarr","Radarr"],
                ["off","Off"],["saver","Screensaver only"]];
-const SAVERS = [["tree","Tree"],["jiggle","Jiggle"]];
+const SAVERS = [["none","None"],["tree","Tree"],["jiggle","Jiggle"]];
 let cfg = null;
 
 function pageOpts(sel){ return PAGES.map(p=>`<option value="${p[0]}"${p[0]===sel?" selected":""}>${p[1]}</option>`).join(""); }
@@ -78,7 +78,7 @@ function buildCards(){
   el.innerHTML = "";
   for (const p of [1,2,3]){
     const page = cfg.screens[p] ?? (p===1?"pve":p===2?"sonarr":"radarr");
-    const sav = cfg.savers[p] ?? "tree";
+    const sav = cfg.savers[p] ?? "none";
     const card = document.createElement("div");
     card.className = "card";
     card.innerHTML =

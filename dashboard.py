@@ -225,7 +225,7 @@ def build_sonarr_lines():
         imports.append((eid, h))
     lines = []
     for eid, h in imports:
-        lines.append(arrow_line(ARROW_UP, id_map.get(h.get("seriesId"), f"#{h.get('seriesId')}")))
+        lines.append(fit(id_map.get(h.get("seriesId"), f"#{h.get('seriesId')}")))
         ep = http_json(f"{CFG['SONARR_URL']}/api/v3/episode/{eid}", CFG["SONARR_API_KEY"])
         if isinstance(ep, dict) and ep.get("episodeNumber"):
             ssn, epp, title = ep["seasonNumber"], ep["episodeNumber"], ep.get("title") or ""
@@ -252,7 +252,7 @@ def build_radarr_lines():
             continue
         seen.add(mid)
         title = id_map.get(mid) or _clean_movie(h.get("sourceTitle") or "")
-        lines.append(arrow_line(ARROW_UP, title))
+        lines.append(fit(title))
     if not lines:
         lines = ["no recent imports"]
     return lines
@@ -260,8 +260,8 @@ def build_radarr_lines():
 
 BUILDERS = {
     "pve": (build_pve_lines, ["Proxmox:", "waiting..."]),
-    "sonarr": (build_sonarr_lines, ["Sonarr TV:", "waiting..."]),
-    "radarr": (build_radarr_lines, ["Radarr:", "waiting..."]),
+    "sonarr": (build_sonarr_lines, ["waiting..."]),
+    "radarr": (build_radarr_lines, ["waiting..."]),
 }
 
 # ------------------------------------------------------------------ screens
@@ -275,10 +275,13 @@ class Screen:
         self.off = False  # "off" page: only a 1px power dot, no content
         self.saver_until = 0.0
         self.saver_force = False  # "saver" page: screensaver is the only content
-        self.saver_style = "tree"
+        self.saver_style = "none"
         self.snow = None
         self.jiggle = None  # per-breast spring state for the jiggle saver
-        self._last_step = None
+        self._step = None  # ping-pong scroll position (index of top row)
+        self._dir = 1  # +1 scrolling down, -1 back up
+        self._still = 0  # ticks of a static (fits-on-screen) list
+        self._lines_id = None  # identity of the current lines list
         self._last_key = None  # last drawn frame key; skip unchanged frames
         self.display = None
         self.state = "pending"  # pending | ok | down
@@ -340,20 +343,39 @@ class Screen:
                 drv.rectangle((0, 0, 0, 0), fill="white")
             self._last_key = key
             return
+        hdr_rows = (1 if self.title else 0) + (1 if self.subtitle else 0)
+        rows = max(1, HEIGHT // PITCH - hdr_rows)
         visible = []
         if self.lines:
-            step = offset % (len(self.lines) + SCROLL_PAUSE_ROWS)
-            # wrap of the scroll loop -> screensaver, if enabled
-            if (self._last_step is not None and self._last_step != 0
-                    and step == 0 and settings["saver_on"]):
-                self.saver_until = now + settings["saver_s"]
-                W, H = WIDTH, HEIGHT
-                self.snow = [[random.randrange(W), random.randrange(H),
-                               10 + random.random() * 12] for _ in range(36)]
-            self._last_step = step
-            visible = self.lines[step : step + SCROLL_ROWS]
-        pad = [""] * (SCROLL_ROWS - len(visible))
-        scroll_y = HEADER_ROWS * PITCH
+            n = len(self.lines)
+            if getattr(self, "_lines_id", None) != id(self.lines):
+                self._lines_id = id(self.lines)
+                self._step, self._dir, self._still = 0, 1, 0
+            max_step = max(0, n - rows)
+            if self._step is None:
+                self._step, self._dir = 0, 1
+            if self._step > max_step:
+                self._step = 0
+            if max_step > 0:
+                # ping-pong: scroll down to the end, back up to the top —
+                # the window always shows rows of content (no blank
+                # header-only gaps), and a completed loop starts the saver
+                self._step += self._dir
+                if self._step >= max_step:
+                    self._step = max_step
+                    self._dir = -1
+                    self._saver_tick()
+                elif self._step <= 0:
+                    self._dir = 1
+            else:
+                # fits on one screen: no scroll; saver cycles on a fixed cadence
+                self._still = getattr(self, "_still", 0) + 1
+                if self._still >= max(n, 1) + SCROLL_PAUSE_ROWS:
+                    self._still = 0
+                    self._saver_tick()
+            visible = self.lines[self._step : self._step + rows]
+        pad = [""] * (rows - len(visible))
+        scroll_y = hdr_rows * PITCH
         with canvas(self.display) as drv:
             drv.text((0, 0), fit(self.title, font=FONT_BOLD), fill="white")
             drv.text((0, PITCH), fit(self.subtitle), fill="white")
@@ -366,9 +388,28 @@ class Screen:
                     drv.text((0, y), ln, font=FONT, fill="white")
         self._last_key = key
 
+    def _saver_tick(self):
+        """One full scroll loop just completed: start the screensaver for
+        saver_s if enabled (re-seeds the snow for the tree saver)."""
+        if settings["saver_on"]:
+            self.saver_until = time.time() + settings["saver_s"]
+            W, H = WIDTH, HEIGHT
+            self.snow = [[random.randrange(W), random.randrange(H),
+                           10 + random.random() * 12] for _ in range(36)]
+
     def _render_saver(self):
-        """Screensaver for this screen's style: 'tree' (christmas tree + snow)
-        or 'jiggle' (bouncing breasts). Chosen per display via savers_map."""
+        """Screensaver for this screen's style: 'tree' (christmas tree +
+        snow), 'jiggle' (bouncing breasts), or 'none' (blank). Chosen per
+        display via savers_map."""
+        if self.saver_style == "none":
+            # "none": nothing to animate. A saver-forced page has no other
+            # content, so blank it once; a regular page keeps its last frame.
+            if self.saver_force and not getattr(self, "_none_blanked", False):
+                from luma.core.render import canvas
+                with canvas(self.display) as drv:
+                    drv.screen(0)
+                self._none_blanked = True
+            return
         if self.saver_style == "jiggle":
             self._render_jiggle()
         else:
@@ -398,36 +439,49 @@ class Screen:
                 x, y = int(fl[0]), int(fl[1])
                 drv.rectangle((x, y, x + 1, y + 1), fill="white")
 
+    # Torso art (128x64): static frame — shoulder curve, tapered sides,
+    # clavicle — inside which the filled breasts bounce. Reads as a
+    # woman's chest, not two circles.
+    _JIGGLE_SHOULDER = [(6, 22), (14, 16), (26, 11), (40, 8), (58, 7),
+                        (70, 7), (88, 8), (102, 11), (114, 16), (122, 22)]
+    _JIGGLE_SIDE_L = [(6, 22), (8, 34), (10, 46), (13, 58)]
+    _JIGGLE_SIDE_R = [(122, 22), (120, 34), (118, 46), (115, 58)]
+
     def _render_jiggle(self):
-        """Bouncing breasts: two round breasts with nipples, bouncing
-        vertically as if the woman were jogging. The nipple follows the
-        bounce through an underdamped spring so it lags and jiggles
-        instead of sticking rigidly to the breast."""
+        """Bouncing breasts on a woman's torso: static shoulder/side
+        outline + clavicle, solid white breasts that bounce, and black
+        nipples that lag the bounce on an underdamped spring."""
         from luma.core.render import canvas
         t = time.time()
         if self.jiggle is None:
-            # per-breast [nipple offset (absolute), velocity]
+            # per-breast spring state: [nipple offset, velocity]
             self.jiggle = [[0.0, 0.0], [0.0, 0.0]]
         f, amp, dt = 1.6, 3.0, 0.1  # Hz, bounce px, spring dt (render tick)
         with canvas(self.display) as drv:
+            # torso frame: shoulders, tapered sides, clavicle
+            for pts in (self._JIGGLE_SHOULDER, self._JIGGLE_SIDE_L,
+                        self._JIGGLE_SIDE_R):
+                for a, b in zip(pts, pts[1:]):
+                    drv.line([a, b])
+            drv.line([(50, 12), (63, 11)])
+            drv.line([(65, 11), (78, 12)])
             for i, cx in enumerate((42, 86)):
-                dy = amp * math.sin(2 * math.pi * f * t)  # breast bounce
+                dy = amp * math.sin(2 * math.pi * f * t)  # chest bounce
                 st = self.jiggle[i]
-                st[1] += (50.0 * (dy - st[0]) - 4.0 * st[1]) * dt  # spring
+                st[1] += (50.0 * (dy - st[0]) - 4.0 * st[1]) * dt
                 st[0] += st[1] * dt
-                cy = int(30 + dy)
-                # breast: white ring (solid white disc + black inner disc)
+                cy = int(31 + dy)
+                # breast: solid white disc
                 drv.ellipse((cx - 14, cy - 14, cx + 14, cy + 14), fill="white")
-                drv.ellipse((cx - 11, cy - 11, cx + 11, cy + 11), fill="black")
-                # nipple: 3px white dot, rides the lagged spring
-                ny = int(32 + st[0])
-                drv.ellipse((cx - 3, ny - 3, cx + 3, ny + 3), fill="white")
+                # nipple: black dot, rides the lagged spring
+                ny = int(34 + st[0])
+                drv.ellipse((cx - 2, ny - 2, cx + 2, ny + 2), fill="black")
 
 
-TITLES = {"pve": "Proxmox:", "sonarr": "Sonarr TV:", "radarr": "Radarr:",
+TITLES = {"pve": "Proxmox:", "sonarr": "", "radarr": "",
           "off": "", "saver": ""}
-SUBTITLES = {"pve": "nodes & guests", "sonarr": "episode imports",
-             "radarr": "movie imports", "off": "", "saver": ""}
+SUBTITLES = {"pve": "nodes & guests", "sonarr": "",
+             "radarr": "", "off": "", "saver": ""}
 
 # Persistent config: per-port page mapping + runtime settings, stored as
 # config.json next to dashboard.py (not committed). /api/config reads and
@@ -479,7 +533,7 @@ def _load_config():
     return screens_map, settings, saver_map
 
 
-SAVER_STYLES = ("tree", "jiggle")  # screensaver styles, per-display
+SAVER_STYLES = ("tree", "jiggle", "none")  # screensaver styles, per-display
 
 config_map, settings, saver_map = _load_config()
 
@@ -632,7 +686,7 @@ def main():
             output = config_map.get(s.port, "pve")
             s.off = output == "off"
             s.saver_force = output == "saver"  # "saver" page: saver is the content
-            s.saver_style = saver_map.get(s.port, "tree")
+            s.saver_style = saver_map.get(s.port, "none")
             s.title = TITLES.get(output, "")
             s.subtitle = SUBTITLES.get(output, "")
             s.lines = data[output]["lines"] if output in BUILDERS else []

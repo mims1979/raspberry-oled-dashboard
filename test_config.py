@@ -31,10 +31,8 @@ _orig_raw = None
 if os.path.exists(dash.CONFIG_FILE):
     _orig_raw = open(dash.CONFIG_FILE).read()
 os.remove(dash.CONFIG_FILE)
-dash.config_map[1] = "sonarr"
-dash.config_map[2] = "sonarr"  # stacked
-dash.config_map[3] = "saver"   # saver-only display
-dash.saver_map[3] = "jiggle"
+dash.config_map = {1: "sonarr", 2: "sonarr", 3: "saver"}  # stacked + saver-only
+dash.saver_map = {3: "jiggle"}  # isolate from production saver state
 dash.settings["saver_on"] = False
 dash.settings["saver_s"] = 60.0
 dash.settings["scroll_step_s"] = 0.6
