@@ -497,14 +497,34 @@ def _save_config():
     except Exception as e:
         log(f"config save failed: {e}")
 
+def _serve_html(name):
+    try:
+        with open(os.path.join(HERE, name)) as fh:
+            return fh.read(), 200, {"Content-Type": "text/html"}
+    except FileNotFoundError:
+        return f"{name} missing", 404
+
+
 @app.route('/')
 def index():
     """Web config page — display page assignment + timing."""
+    return _serve_html("web.html")
+
+
+@app.route('/docs')
+def docs():
+    """Static documentation page."""
+    return _serve_html("docs.html")
+
+
+@app.route('/docs/wiring-schematic.svg')
+def docs_schematic():
+    """Wiring schematic SVG."""
     try:
-        with open(os.path.join(HERE, "web.html")) as fh:
-            return fh.read(), 200, {"Content-Type": "text/html"}
+        with open(os.path.join(HERE, "docs", "wiring-schematic.svg"), "rb") as fh:
+            return fh.read(), 200, {"Content-Type": "image/svg+xml"}
     except FileNotFoundError:
-        return "web.html missing", 404
+        return "schematic missing", 404
 
 @app.route('/api/screens')
 def get_screens():

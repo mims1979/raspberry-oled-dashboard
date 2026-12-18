@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OLED Dashboard — Docs</title>
+<style>
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background: #101216; color: #e6e8ec;
+  max-width: 760px; margin: 0 auto; padding: 20px 16px 64px;
+  line-height: 1.55;
+}
+a { color: #6ea8fe; text-decoration: none; }
+a:hover { text-decoration: underline; }
+h1 { font-size: 1.35rem; margin: 0 0 4px; }
+h2 { font-size: 1rem; margin: 28px 0 8px; color: #f0f2f6; }
+p { margin: 8px 0; }
+code, pre {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 0.85rem; background: #1a1d24; border: 1px solid #262b36;
+  border-radius: 6px; padding: 2px 6px; color: #d8dee9;
+}
+pre { padding: 12px; overflow-x: auto; line-height: 1.4; }
+pre code { background: none; border: none; padding: 0; }
+table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 0.9rem; }
+th, td { border: 1px solid #262b36; padding: 6px 10px; text-align: left; }
+th { background: #1a1d24; font-weight: 600; }
+.card { background: #1a1d24; border: 1px solid #262b36; border-radius: 12px; padding: 12px 16px; margin: 10px 0; }
+.warn { border-color: #7a5b2d; background: #2a2216; }
+.small { color: #8b93a1; font-size: 0.85rem; }
+.toc { margin: 14px 0; padding: 10px 14px; }
+.toc a { display: block; padding: 3px 0; color: #c7ccd6; }
+</style>
+</head>
+<body>
+<h1>OLED Dashboard</h1>
+<p class="small">Raspberry Pi 5 · 3× SH1106 1.3&quot; I2C displays · Proxmox / Sonarr / Radarr</p>
+<p><a href="/">Config panel →</a></p>
+<div class="card toc">
+  <a href="#setup">Setup</a>
+  <a href="#wiring">Wiring</a>
+  <a href="#panel">Web config panel</a>
+  <a href="#pages">Pages &amp; savers</a>
+  <a href="#api">API</a>
+  <a href="#config">Config reference</a>
+  <a href="#trouble">Troubleshooting</a>
+</div>
+
+<h2 id="setup">Setup</h2>
+<p>Three 1.3&quot; SH1106 OLEDs, each on its own native Pi 5 I2C bus (no multiplexer).
+Fresh image: enable I2C in raspi-config, create the <code>mims1979</code> user, then:</p>
+<pre><code>python3 -m venv venv
+venv/bin/pip install luma.oled flask
+cp .env.example .env   # fill in credentials manually
+sudo cp oled-dashboard.service /etc/systemd/system/
+sudo systemctl enable --now oled-dashboard</code></pre>
+<p>Credentials live in <code>.env</code> (never committed): <code>PVE_URL</code>, <code>PVE_TOKEN</code>,
+<code>SONARR_URL</code>, <code>SONARR_API_KEY</code>, <code>RADARR_URL</code>, <code>RADARR_API_KEY</code>.
+Logs: <code>sudo journalctl -u oled-dashboard -f</code>. Verify devices:
+<code>i2cdetect -y 1/2/3</code> — expect 0x3C on each bus.</p>
+
+<h2 id="wiring">Wiring</h2>
+<table>
+<tr><th>Display</th><th>Bus</th><th>SCL → header pin</th><th>SDA → header pin</th><th>Default page</th></tr>
+<tr><td>1</td><td>i2c-1</td><td>5 (GPIO3)</td><td>3 (GPIO2)</td><td>PVE</td></tr>
+<tr><td>2</td><td>i2c-2</td><td>8 (GPIO5)</td><td>7 (GPIO4)</td><td>Sonarr</td></tr>
+<tr><td>3</td><td>i2c-3</td><td>10 (GPIO7)</td><td>9 (GPIO6)</td><td>Radarr</td></tr>
+</table>
+<p>All GND and VCC share the breadboard rails (GND / 3.3 V).
+<span class="warn card"><strong>VCC is 3.3 V, not 5 V</strong> — use header pin 1. One module
+was fried when VCC landed on the 5 V rail. No level shifter needed at 3.3 V.</span></p>
+<p>Schematic: <code>docs/wiring-schematic.svg</code> in the repo.
+If text looks shifted or garbled, the module may be an SSD1306 in disguise — set
+<code>OLED_DRIVER=ssd1306</code> in <code>.env</code> and run <code>python3 dashboard.py --test</code>.</p>
+
+<h2 id="panel">Web config panel</h2>
+<p>The panel at <a href="/">http://192.168.0.30:8000/</a> covers everything: per-display
+page and screensaver selection, scroll timing, saver timing, and per-source refresh
+intervals. Every change POSTs to <code>/api/config</code> and persists immediately —
+no restart. Green dots under each display show live I2C connection.</p>
+
+<h2 id="pages">Pages &amp; savers</h2>
+<p>Each display can show any of these, and a page can be assigned to multiple displays:</p>
+<table>
+<tr><th>Page</th><th>What it shows</th></tr>
+<tr><td><code>pve</code></td><td>Proxmox: per-node CT/VM counts, one row per guest (up/down indicators)</td></tr>
+<tr><td><code>sonarr</code></td><td>Latest Sonarr imports: series, episode number, episode name</td></tr>
+<tr><td><code>radarr</code></td><td>Latest Radarr movie imports (titles)</td></tr>
+<tr><td><code>off</code></td><td>Blank with a single power dot</td></tr>
+<tr><td><code>saver</code></td><td>Screensaver only — the display never scrolls content</td></tr>
+</table>
+<p>Scrolling is continuous (line-by-line, pause on wrap), then the screensaver takes over
+after <code>saver_s</code> seconds of a full loop (if <code>saver_on</code>). Two savers, chosen per display:</p>
+<table>
+<tr><th>Saver</th><th>What it is</th></tr>
+<tr><td><code>tree</code></td><td>Christmas tree with falling snow (default)</td></tr>
+<tr><td><code>jiggle</code></td><td>Two bouncing breasts on underdamped springs</td></tr>
+</table>
+<p class="small">To make a screen dedicated to a saver: set its page to “Screensaver only”
+in the panel (or <code>"3": "saver"</code> via the API).</p>
+
+<h2 id="api">API</h2>
+<p>All endpoints return JSON.</p>
+<pre><code>GET  /api/screens   # [{port, addr, connected, title}, ...]
+GET  /api/config    # {screens, savers, settings}
+POST /api/config    # partial update — send any of the three</code></pre>
+<p>Example: display 3 → jiggle-only, 2-minute PVE refresh:</p>
+<pre><code>curl -X POST http://192.168.0.30:8000/api/config \
+  -H 'Content-Type: application/json' \
+  -d '{"screens": {"3": "saver"}, "savers": {"3": "jiggle"},
+       "settings": {"fetch_pve": 120}}'</code></pre>
+<p class="small">The flat legacy form <code>{"3": "saver"}</code> is accepted as a screens mapping.
+Bad values return HTTP 400 with the reason.</p>
+
+<h2 id="config">Config reference</h2>
+<p>Two config surfaces, deliberately split:</p>
+<p><strong><code>.env</code></strong> — credentials + hardware only (edit, then restart service):</p>
+<pre><code>PVE_URL / PVE_TOKEN / SONARR_URL / SONARR_API_KEY / RADARR_URL / RADARR_API_KEY
+OLED_DRIVER   # sh1106 (default) or ssd1306
+OLED_CONTRAST # 0-255</code></pre>
+<p><strong><code>config.json</code></strong> — everything else (live via panel or API):</p>
+<pre><code>{
+  "screens":  {"1": "pve", "2": "sonarr", "3": "radarr"},
+  "savers":   {"3": "jiggle"},
+  "settings": {
+    "scroll_step_s": 2.5,   // seconds per scroll row
+    "saver_on":      true,  // screensaver enabled at all
+    "saver_s":       60,    // saver duration after full scroll loop
+    "fetch_pve":     60,    // refresh intervals (seconds)
+    "fetch_sonarr":  300,
+    "fetch_radarr":  300
+  }
+}</code></pre>
+<p class="small">Font: <code>DASH_FONT</code> (default <code>fonts/DejaVuSans.ttf</code>) +
+<code>DASH_FONT_SIZE</code> (default 8 px). Larger font → fewer visible rows, automatically.
+A fetch error keeps the last good data on screen; a missing display is retried every minute.</p>
+
+<h2 id="trouble">Troubleshooting</h2>
+<p>— Restart: <code>sudo systemctl restart oled-dashboard</code>. Status:
+<code>systemctl is-active oled-dashboard</code>. Logs: <code>journalctl -u oled-dashboard -f</code>.</p>
+<p>— Screen blank: check VCC (3.3 V!), <code>i2cdetect -y N</code>, and
+<code>python3 dashboard.py --test</code> on that port. Floating buses on the Pi 5 can fake
+addresses — trust only a clean single-address response.</p>
+<p>— Garbled/shifted text: try <code>OLED_DRIVER=ssd1306</code>.</p>
+<p>— Service stuck in <code>activating</code>: crash loop at import; journal will show the
+traceback (usually a bad constant).</p>
+<p class="small">Docs: <a href="docs/wiring-schematic.svg">wiring schematic</a> · repo README has the full history.</p>
+</body>
+</html>
