@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OLED Dashboard — Config</title>
+<style>
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background: #101216; color: #e6e8ec;
+  max-width: 460px; margin: 0 auto; padding: 20px 16px 64px;
+}
+h1 { font-size: 1.25rem; margin: 0; font-weight: 700; }
+h2 { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.08em;
+     color: #8b93a1; margin: 28px 0 10px; }
+.status { display: flex; gap: 8px; align-items: center; margin-top: 8px; font-size: 0.85rem; }
+.dot { width: 10px; height: 10px; border-radius: 50%; background: #555; flex: none; }
+.dot.ok { background: #3ecf6e; } .dot.bad { background: #e5484d; }
+.card { background: #1a1d24; border: 1px solid #262b36; border-radius: 12px;
+       padding: 14px 16px; margin-bottom: 10px; }
+.card label.title { display: block; font-weight: 600; margin-bottom: 8px; }
+select, input[type=number] {
+  width: 100%; background: #0f1115; color: #e6e8ec;
+  border: 1px solid #333a48; border-radius: 8px; padding: 10px; font-size: 1rem;
+}
+input[type=number] { text-align: right; }
+.row { display: grid; grid-template-columns: 1fr 120px; gap: 12px; align-items: center; }
+.row label { font-size: 0.95rem; color: #c7ccd6; }
+fieldset { border: none; margin: 10px 0 0; padding: 0; }
+legend { font-size: 0.85rem; color: #8b93a1; margin-bottom: 6px; }
+.check { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
+.check input { width: 18px; height: 18px; }
+#save { width: 100%; margin-top: 24px; padding: 13px; font-size: 1.05rem; font-weight: 600;
+        background: #3b82f6; color: white; border: none; border-radius: 10px; cursor: pointer; }
+#save.done { background: #3ecf6e; }
+.msg { text-align: center; color: #8b93a1; margin-top: 10px; font-size: 0.85rem; min-height: 1em; }
+.hint { font-size: 0.8rem; color: #6b7280; margin-top: 4px; }
+</style>
+</head>
+<body>
+<h1>OLED Dashboard</h1>
+<div class="status"><span id="conn"></span> connected</div>
+
+<h2>Displays</h2>
+<div id="displays"></div>
+
+<h2>Timing</h2>
+<div class="card">
+  <div class="row"><label>Scroll step (s/row)</label>
+    <input type="number" id="scroll_step_s" min="0.5" max="60" step="0.1"></div>
+  <div class="check"><input type="checkbox" id="saver_on"><label class="title" for="saver_on">Screensaver after full scroll loop</label></div>
+  <div class="row"><label>Screensaver (s)</label>
+    <input type="number" id="saver_s" min="5" max="3600" step="1"></div>
+  <div class="row"><label>PVE refresh (s)</label>
+    <input type="number" id="fetch_pve" min="5" max="3600" step="1"></div>
+  <div class="row"><label>Sonarr refresh (s)</label>
+    <input type="number" id="fetch_sonarr" min="5" max="3600" step="1"></div>
+  <div class="row"><label>Radarr refresh (s)</label>
+    <input type="number" id="fetch_radarr" min="5" max="3600" step="1"></div>
+</div>
+
+<button id="save">Save</button>
+<div class="msg" id="msg"></div>
+
+<script>
+const PAGES = [["pve","PVE"],["sonarr","Sonarr TV"],["radarr","Radarr"],
+               ["off","Off"],["saver","Screensaver only"]];
+const SAVERS = [["tree","Tree"],["jiggle","Jiggle"]];
+let cfg = null;
+
+function pageOpts(sel){ return PAGES.map(p=>`<option value="${p[0]}"${p[0]===sel?" selected":""}>${p[1]}</option>`).join(""); }
+function saverOpts(sel){ return SAVERS.map(s=>`<option value="${s[0]}"${s[0]===sel?" selected":""}>${s[1]}</option>`).join(""); }
+
+function buildCards(){
+  const el = document.getElementById("displays");
+  el.innerHTML = "";
+  for (const p of [1,2,3]){
+    const page = cfg.screens[p] ?? (p===1?"pve":p===2?"sonarr":"radarr");
+    const sav = cfg.savers[p] ?? "tree";
+    const card = document.createElement("div");
+    card.className = "card";
+    card.innerHTML =
+      `<label class="title">Display ${p}</label>
+       <div class="row"><span>${p===1?"I2C-1":p===2?"I2C-2":"I2C-3"}</span><span class="dot" id="dot${p}"></span></div>
+       <fieldset><legend>Page</legend>
+         <select data-p="${p}" data-k="screens">${pageOpts(page)}</select></fieldset>
+       <fieldset><legend>Screensaver</legend>
+         <select data-p="${p}" data-k="savers">${saverOpts(sav)}</select>
+         <div class="hint">Applies when the saver is up — or always, if the page is “Screensaver only”.</div>
+       </fieldset>`;
+    el.appendChild(card);
+  }
+}
+
+async function refreshStatus(){
+  try{
+    const r = await fetch("/api/screens");
+    const list = await r.json();
+    const map = {}; list.forEach(s=>map[s.port]=s.connected);
+    for (const p of [1,2,3]){
+      const d = document.getElementById("dot"+p);
+      if (d) d.className = "dot" + (map[p] ? " ok" : "");
+    }
+    const ok = Object.values(map).filter(Boolean).length;
+    document.getElementById("conn").textContent = ok + "/3";
+  }catch(e){ /* offline */ }
+}
+
+async function load(){
+  try{
+    cfg = await (await fetch("/api/config")).json();
+  }catch(e){ cfg = {screens:{},savers:{},settings:{}}; }
+  buildCards();
+  for (const id of ["scroll_step_s","saver_s","fetch_pve","fetch_sonarr","fetch_radarr"]){
+    const inp = document.getElementById(id);
+    if (cfg.settings[id] !== undefined) inp.value = cfg.settings[id];
+  }
+  document.getElementById("saver_on").checked = !!cfg.settings.saver_on;
+  refreshStatus();
+}
+
+document.getElementById("save").onclick = async () => {
+  const screens = {}, savers = {};
+  for (const sel of document.querySelectorAll("select[data-p]")){
+    (sel.dataset.k === "screens" ? screens : savers)[sel.dataset.p] = sel.value;
+  }
+  const settings = {
+    scroll_step_s: +document.getElementById("scroll_step_s").value,
+    saver_on: document.getElementById("saver_on").checked,
+    saver_s: +document.getElementById("saver_s").value,
+    fetch_pve: +document.getElementById("fetch_pve").value,
+    fetch_sonarr: +document.getElementById("fetch_sonarr").value,
+    fetch_radarr: +document.getElementById("fetch_radarr").value,
+  };
+  const btn = document.getElementById("save"), msg = document.getElementById("msg");
+  msg.textContent = "saving…";
+  try{
+    const r = await fetch("/api/config", {method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({screens, savers, settings})});
+    if (!r.ok) throw new Error(await r.text());
+    cfg = await r.json();
+    msg.textContent = "saved";
+    btn.classList.add("done");
+    setTimeout(()=>{ btn.classList.remove("done"); msg.textContent = ""; }, 1500);
+  }catch(e){ msg.textContent = "error: " + e.message; }
+};
+
+document.addEventListener("change", e=>{
+  if (e.target.matches("select[data-p]")){
+    // show a hint when a saver page hides the page choice
+    const p = e.target.dataset.p;
+    const card = e.target.closest(".card");
+    const pageSel = card.querySelector('select[data-k="screens"]');
+    if (e.target.dataset.k === "screens" && e.target.value === "saver"){
+      // nothing to do: both selects always visible
+    }
+  }
+});
+
+load();
+setInterval(refreshStatus, 5000);
+</script>
+</body>
+</html>

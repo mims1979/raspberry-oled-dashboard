@@ -19,6 +19,7 @@ OLED_DRIVER env var (default sh1106) in case a batch ships a different IC.
 Verify with:  python3 dashboard.py --test
 """
 import json
+import math
 import os
 import random
 import re
@@ -169,36 +170,51 @@ def build_pve_lines():
     return lines
 
 
+_QUALITY_RE = re.compile(
+    r"^(\d{4}|\d+p|4k|uhd|fhd|h\.?26[45]|x26[45]|web(dl|rip)?|hdr(10(\+)?)?|"
+    r"dvdrip|hdtv|bluray|blu-ray?|remux|remix|remastered|ddp5\.1|atmos|dual|audio|"
+    r"10bit|proper|repack|internal|ezrg|brdr|tbd|webrip|"
+    r"mkv|avi|mp4|m4v|webm|flv)$", re.I)
+
+
+def _quality_tokens(text):
+    """Split on dots/spaces/hyphens and drop quality/codec/year tags."""
+    out = []
+    for tok in re.split(r"[._ ]+", text):
+        for piece in tok.split("-"):
+            if piece and not _QUALITY_RE.match(piece):
+                out.append(piece)
+    return out
+
+
 def _episode_parts(fname):
-    """'Show - S06E09 - Title WEBDL-1080p.mkv' -> (season, episode, title)."""
+    """'Show - S06E09 - Title WEBRip-1080p.mkv' -> (season, episode, title)."""
     m = re.search(r"S(\d{1,2})E(\d{1,3})", fname, re.I)
     if not m:
         return None
-    after = fname[m.end():]
-    title = " ".join(
-        t for t in after.split()
-        if not re.match(r"^(\d+p|4k|h\.?26[45]|x26[45]|web(dl|rip)?|hdr(10)?|dvdrip|hdtv|bluray|blu-ray|remix|ddp5\.1|atmos)$", t, re.I)
-    )
-    return int(m.group(1)), int(m.group(2)), title
+    return int(m.group(1)), int(m.group(2)), " ".join(_quality_tokens(fname[m.end():]))
 
 
 def _clean_movie(fname):
     """'Proxies.2026.1080p.WEBRip.mkv' -> 'Proxies' (title only, fallback)."""
-    base = fname.split("/")[-1].rsplit(".", 1)[0] if "." in fname.split("/")[-1] else fname
-    base = re.sub(r"[(\[]\s*\d{4}\s*[)\]]", "", base)
-    parts = re.split(r"[._ ]+", base)
-    kept = [p for p in parts
-            if p and not re.match(r"^(\d{4}|\d+p|4k|h\.?26[45]|x26[45]|web(dl|rip)?|hdr(10)?|dvdrip|hdtv|bluray|blu-ray|remix|ddp5\.1|atmos)$", p, re.I)]
-    return " ".join(kept) or base
+    base = fname.split("/")[-1]
+    base = re.sub(r"[().\[]\s*\d{4}\s*[)\]]", "", base)
+    return " ".join(_quality_tokens(base)) or base
 
 
 def build_sonarr_lines():
-    """Lines: series title, then SxxExx + episode name for each recent import."""
+    """Lines: series title, then SxxExx + episode name for each recent import.
+
+    Structured fields from the Sonarr API (series id_map + /episode/{id}):
+    seasonNumber, episodeNumber, title — filename regex is only a last resort
+    if an episode record was already deleted.
+    """
     series = http_json(CFG["SONARR_URL"] + "/api/v3/series", CFG["SONARR_API_KEY"])
     id_map = {s["id"]: s["title"] for s in series}
     hist = http_json(CFG["SONARR_URL"] + "/api/v3/history?limit=30", CFG["SONARR_API_KEY"])
     recs = hist["records"] if isinstance(hist, dict) else hist
-    lines, seen = [], set()
+    imports = []
+    seen = set()
     for h in recs:
         if h.get("eventType") not in ("episodeImported", "downloadFolderImported"):
             continue
@@ -206,17 +222,19 @@ def build_sonarr_lines():
         if eid in seen:
             continue
         seen.add(eid)
+        imports.append((eid, h))
+    lines = []
+    for eid, h in imports:
         lines.append(arrow_line(ARROW_UP, id_map.get(h.get("seriesId"), f"#{h.get('seriesId')}")))
-        fname = (h.get("data") or {}).get("importedPath") or h.get("sourceTitle") or ""
-        parts = _episode_parts(fname.split("/")[-1])
-        if parts:
-            ssn, epp, title = parts
-            lines.append(f"S{ssn:02d}E{epp:02d}" + (f" - {title}" if title else ""))
-        else:
-            lines.append(fit(fname.split("/")[-1]))
-    if not lines:
-        lines = ["no recent imports"]
-    return lines
+        ep = http_json(f"{CFG['SONARR_URL']}/api/v3/episode/{eid}", CFG["SONARR_API_KEY"])
+        if isinstance(ep, dict) and ep.get("episodeNumber"):
+            ssn, epp, title = ep["seasonNumber"], ep["episodeNumber"], ep.get("title") or ""
+            lines.append(fit(f"S{ssn:02d}E{epp:02d}" + (f" - {title}" if title else "")))
+        else:  # episode record gone — fall back to the filename
+            fname = ((h.get("data") or {}).get("importedPath") or h.get("sourceTitle") or "").split("/")[-1]
+            parts = _episode_parts(fname)
+            lines.append(fit(f"S{parts[0]:02d}E{parts[1]:02d}" + (f" - {parts[2]}" if parts and parts[2] else "")) if parts else fit(fname))
+    return lines or ["no recent imports"]
 
 
 def build_radarr_lines():
@@ -256,8 +274,12 @@ class Screen:
         self.lines = []
         self.off = False  # "off" page: only a 1px power dot, no content
         self.saver_until = 0.0
+        self.saver_force = False  # "saver" page: screensaver is the only content
+        self.saver_style = "tree"
         self.snow = None
+        self.jiggle = None  # per-breast spring state for the jiggle saver
         self._last_step = None
+        self._last_key = None  # last drawn frame key; skip unchanged frames
         self.display = None
         self.state = "pending"  # pending | ok | down
         self.next_connect = 0.0
@@ -298,17 +320,25 @@ class Screen:
             drv.line([(x0, y + i), (x0 + w - 1, y + i)], fill="white")
 
     def render(self, offset):
+        from luma.core.render import canvas
         if self.state != "ok" or self.display is None:
             return
-        from luma.core.render import canvas
+        now = time.time()
+        saver_now = self.saver_force or now < self.saver_until
+        if saver_now:
+            # screensavers animate: redraw every tick (10 fps)
+            self._render_saver()
+            self._last_key = None  # force a content redraw when the saver ends
+            return
+        # content screens: skip the i2c push when nothing changed
+        key = (offset, self.off, id(self.lines), self.title, self.subtitle)
+        if key == self._last_key:
+            return
         if self.off:
             # power dot: one lit px so a disabled page visibly has power
             with canvas(self.display) as drv:
                 drv.rectangle((0, 0, 0, 0), fill="white")
-            return
-        now = time.time()
-        if now < self.saver_until:
-            self._render_saver()
+            self._last_key = key
             return
         visible = []
         if self.lines:
@@ -334,11 +364,20 @@ class Screen:
                     drv.text((10, y), ln[1:], font=FONT, fill="white")
                 elif ln:
                     drv.text((0, y), ln, font=FONT, fill="white")
+        self._last_key = key
 
     def _render_saver(self):
-        """Christmas tree + falling snow, shown for SCREENSAVER_S after each
-        scroll-loop wrap. Tree is solid horizontal lines (cheap, no polygon
-        reliance); snowflakes are 2x2 flakes that wrap to the top."""
+        """Screensaver for this screen's style: 'tree' (christmas tree + snow)
+        or 'jiggle' (bouncing breasts). Chosen per display via savers_map."""
+        if self.saver_style == "jiggle":
+            self._render_jiggle()
+        else:
+            self._render_tree()
+
+    def _render_tree(self):
+        """Christmas tree + falling snow. Tree is solid horizontal lines
+        (cheap, no polygon reliance); snowflakes are 2x2 flakes that wrap
+        to the top."""
         from luma.core.render import canvas
         W, H = WIDTH, HEIGHT
         cx, top, base, base_half = W // 2, 4, 48, 32
@@ -351,17 +390,44 @@ class Screen:
                 drv.line([(cx - half, y), (cx + half, y)], fill="white")
             drv.rectangle((cx - 3, base + 1, cx + 3, base + 8), fill="white")
             drv.line([(0, H - 1), (W - 1, H - 1)], fill="white")
-            for fl in self.snow:  # flake = [x, y, px/s]
-                fl[1] += fl[2] * 0.5
+            for fl in self.snow:  # flake = [x, y, px/s]; tick is 0.1s
+                fl[1] += fl[2] * 0.1
                 if fl[1] >= H:
                     fl[1] -= H
                     fl[0] = random.randrange(W)
                 x, y = int(fl[0]), int(fl[1])
                 drv.rectangle((x, y, x + 1, y + 1), fill="white")
 
+    def _render_jiggle(self):
+        """Bouncing breasts: two round breasts with nipples, bouncing
+        vertically as if the woman were jogging. The nipple follows the
+        bounce through an underdamped spring so it lags and jiggles
+        instead of sticking rigidly to the breast."""
+        from luma.core.render import canvas
+        t = time.time()
+        if self.jiggle is None:
+            # per-breast [nipple offset (absolute), velocity]
+            self.jiggle = [[0.0, 0.0], [0.0, 0.0]]
+        f, amp, dt = 1.6, 3.0, 0.1  # Hz, bounce px, spring dt (render tick)
+        with canvas(self.display) as drv:
+            for i, cx in enumerate((42, 86)):
+                dy = amp * math.sin(2 * math.pi * f * t)  # breast bounce
+                st = self.jiggle[i]
+                st[1] += (50.0 * (dy - st[0]) - 4.0 * st[1]) * dt  # spring
+                st[0] += st[1] * dt
+                cy = int(30 + dy)
+                # breast: white ring (solid white disc + black inner disc)
+                drv.ellipse((cx - 14, cy - 14, cx + 14, cy + 14), fill="white")
+                drv.ellipse((cx - 11, cy - 11, cx + 11, cy + 11), fill="black")
+                # nipple: 3px white dot, rides the lagged spring
+                ny = int(32 + st[0])
+                drv.ellipse((cx - 3, ny - 3, cx + 3, ny + 3), fill="white")
 
-TITLES = {"pve": "Proxmox:", "sonarr": "Sonarr TV:", "radarr": "Radarr:", "off": ""}
-SUBTITLES = {"pve": "nodes & guests", "sonarr": "episode imports", "radarr": "movie imports", "off": ""}
+
+TITLES = {"pve": "Proxmox:", "sonarr": "Sonarr TV:", "radarr": "Radarr:",
+          "off": "", "saver": ""}
+SUBTITLES = {"pve": "nodes & guests", "sonarr": "episode imports",
+             "radarr": "movie imports", "off": "", "saver": ""}
 
 # Persistent config: per-port page mapping + runtime settings, stored as
 # config.json next to dashboard.py (not committed). /api/config reads and
@@ -378,7 +444,7 @@ DEFAULT_SETTINGS = {
 
 
 def _load_config():
-    screens_map, settings = {}, dict(DEFAULT_SETTINGS)
+    screens_map, settings, saver_map = {}, dict(DEFAULT_SETTINGS), {}
     try:
         with open(CONFIG_FILE) as fh:
             saved = json.load(fh)
@@ -387,7 +453,7 @@ def _load_config():
                 port = int(k)
             except (TypeError, ValueError):
                 continue
-            if port in (1, 2, 3) and (v in BUILDERS or v == "off"):
+            if port in (1, 2, 3) and (v in BUILDERS or v in ("off", "saver")):
                 screens_map[port] = v
         for k, v in (saved.get("settings") or {}).items():
             if k not in DEFAULT_SETTINGS:
@@ -399,14 +465,23 @@ def _load_config():
                 settings[k] = v
             except (TypeError, ValueError):
                 continue
+        for k, v in (saved.get("savers") or {}).items():
+            try:
+                port = int(k)
+            except (TypeError, ValueError):
+                continue
+            if port in (1, 2, 3) and v in SAVER_STYLES:
+                saver_map[port] = v
     except Exception:
         pass
     for p in (1, 2, 3):
         screens_map.setdefault(p, "pve")
-    return screens_map, settings
+    return screens_map, settings, saver_map
 
 
-config_map, settings = _load_config()
+SAVER_STYLES = ("tree", "jiggle")  # screensaver styles, per-display
+
+config_map, settings, saver_map = _load_config()
 
 
 def _save_config():
@@ -416,10 +491,20 @@ def _save_config():
             json.dump({
                 "screens": {str(k): v for k, v in config_map.items()},
                 "settings": settings,
+                "savers": {str(k): v for k, v in saver_map.items()},
             }, fh, indent=2)
         os.replace(tmp, CONFIG_FILE)
     except Exception as e:
         log(f"config save failed: {e}")
+
+@app.route('/')
+def index():
+    """Web config page — display page assignment + timing."""
+    try:
+        with open(os.path.join(HERE, "web.html")) as fh:
+            return fh.read(), 200, {"Content-Type": "text/html"}
+    except FileNotFoundError:
+        return "web.html missing", 404
 
 @app.route('/api/screens')
 def get_screens():
@@ -433,6 +518,7 @@ def get_set_config():
     if request.method == 'GET':
         return jsonify({
             "screens": {str(k): v for k, v in config_map.items()},
+            "savers": {str(k): v for k, v in saver_map.items()},
             "settings": settings,
         })
     data = request.get_json(silent=True)
@@ -442,16 +528,25 @@ def get_set_config():
     # {"1": "pve", "2": "off", ...} mapping.
     screens_in = data.get("screens") if isinstance(data.get("screens"), dict) else data
     settings_in = data.get("settings") if isinstance(data.get("settings"), dict) else {}
+    savers_in = data.get("savers") if isinstance(data.get("savers"), dict) else {}
     for k, v in screens_in.items():
         try:
             port = int(k)
             if port not in (1, 2, 3):
                 return f'Unknown port {port}', 400
-            if v not in BUILDERS and v != "off":
+            if v not in BUILDERS and v not in ("off", "saver"):
                 return f'Invalid output {v}', 400
             config_map[port] = v
         except (TypeError, ValueError):
             return f'Invalid port {k}', 400
+    for k, v in savers_in.items():
+        try:
+            port = int(k)
+            if port not in (1, 2, 3) or v not in SAVER_STYLES:
+                return f'Invalid saver for display {k}', 400
+            saver_map[port] = v
+        except (TypeError, ValueError):
+            return f'Invalid saver port {k}', 400
     for k, v in settings_in.items():
         if k not in DEFAULT_SETTINGS:
             return f'Unknown setting {k}', 400
@@ -465,6 +560,7 @@ def get_set_config():
     _save_config()
     return jsonify({
         "screens": {str(k): v for k, v in config_map.items()},
+        "savers": {str(k): v for k, v in saver_map.items()},
         "settings": settings,
     })
 screens = []
@@ -494,8 +590,8 @@ def main():
         # fetch (staggered); config_map read live so /api/config remaps apply
         active = {config_map.get(s.port, "pve") for s in screens}
         for name in active:
-            if name == "off":
-                continue
+            if name not in BUILDERS:
+                continue  # "off" / "saver" pages fetch nothing
             fn, _ = BUILDERS[name]
             if now - data[name]["ts"] >= settings[f"fetch_{name}"]:
                 try:
@@ -515,11 +611,13 @@ def main():
                     s.connect()
             output = config_map.get(s.port, "pve")
             s.off = output == "off"
+            s.saver_force = output == "saver"  # "saver" page: saver is the content
+            s.saver_style = saver_map.get(s.port, "tree")
             s.title = TITLES.get(output, "")
             s.subtitle = SUBTITLES.get(output, "")
-            s.lines = data[output]["lines"] if output != "off" else []
+            s.lines = data[output]["lines"] if output in BUILDERS else []
             s.render(offset)
-        time.sleep(0.5)
+        time.sleep(0.1)  # render tick: 10 fps so the savers animate
 
 
 def test_pattern(display):

@@ -29,7 +29,8 @@ if os.path.exists(dash.CONFIG_FILE):
     os.remove(dash.CONFIG_FILE)
 dash.config_map[1] = "sonarr"
 dash.config_map[2] = "sonarr"  # stacked
-dash.config_map[3] = "off"
+dash.config_map[3] = "saver"   # saver-only display
+dash.saver_map[3] = "jiggle"
 dash.settings["saver_on"] = False
 dash.settings["saver_s"] = 60.0
 dash.settings["scroll_step_s"] = 0.6
@@ -37,11 +38,13 @@ dash._save_config()
 raw = open(dash.CONFIG_FILE).read()
 print('config.json:', raw)
 assert '"saver_on": false' in raw
+assert '"savers"' in raw and '"3": "jiggle"' in raw
 
 # reload simulation: new load
 import json
-sc, st = dash._load_config()
-assert sc == {1: "sonarr", 2: "sonarr", 3: "off"}, sc
+sc, st, sv = dash._load_config()
+assert sc == {1: "sonarr", 2: "sonarr", 3: "saver"}, sc
+assert sv == {3: "jiggle"}, sv
 assert st["saver_on"] is False and st["saver_s"] == 60.0 and st["scroll_step_s"] == 0.6, st
 print('config round-trip ok')
 
@@ -59,9 +62,19 @@ print('api get ok:', r2.get_json()["screens"])
 with dash.app.test_request_context('/api/config', method='POST', json={"1": "off"}):
     r3 = dash.get_set_config()
 assert r3.get_json()["screens"]["1"] == "off"
+# saver-only display + per-display saver style
+with dash.app.test_request_context('/api/config', method='POST', json={"screens": {"2": "saver"}, "savers": {"2": "jiggle"}}):
+    r4 = dash.get_set_config()
+assert r4.get_json()["screens"]["2"] == "saver"
+assert r4.get_json()["savers"]["2"] == "jiggle"
+# invalid saver style rejected
+with dash.app.test_request_context('/api/config', method='POST', json={"savers": {"1": "nope"}}):
+    r5 = dash.get_set_config()
+assert r5.status_code == 400
 
 # restore production defaults before we finish
 dash.config_map = {1: "pve", 2: "sonarr", 3: "radarr"}
+dash.saver_map = {}
 dash.settings = dict(dash.DEFAULT_SETTINGS)
 dash._save_config()
 print('restored defaults:', open(dash.CONFIG_FILE).read())
