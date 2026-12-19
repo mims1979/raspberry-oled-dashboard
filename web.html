@@ -67,8 +67,8 @@ legend { font-size: 0.85rem; color: #8b93a1; margin-bottom: 6px; }
 <div class="msg" id="msg"></div>
 
 <script>
-const PAGES = [["pve","PVE"],["sonarr","TV"],["radarr","Movies"],
-               ["off","Off"],["saver","Screensaver only"]];
+const PAGES = [["pve","PVE"],["sonarr","TV"],["radarr","Movies"]];
+const EXC = [["off","Off"],["saver","Screensaver only"]];
 const SAVERS = [["none","None"],["tree","Tree"],["jiggle","Jiggle"],["full","Full (all lit)"]];
 const MODELS = [["sh1106-128x64","SH1106 · 128×64"],
                 ["ssd1306-128x64","SSD1306 · 128×64"],
@@ -81,6 +81,16 @@ let cfg = null;
 function pageOpts(sel){ return PAGES.map(p=>`<option value="${p[0]}"${p[0]===sel?" selected":""}>${p[1]}</option>`).join(""); }
 function saverOpts(sel){ return SAVERS.map(s=>`<option value="${s[0]}"${s[0]===sel?" selected":""}>${s[1]}</option>`).join(""); }
 function modelOpts(sel){ return MODELS.map(m=>`<option value="${m[0]}"${m[0]===sel?" selected":""}>${m[1]}</option>`).join(""); }
+function pageChecks(p, cur){
+  const list = String(cur).split(",").filter(Boolean);
+  const hasPage = list.some(v => PAGES.some(x => x[0] === v));
+  const exclusive = hasPage ? "" : (EXC.some(x => x[0] === cur) ? cur : "off");
+  let html = PAGES.map(pg =>
+    `<label class="check"><input type="checkbox" data-p="${p}" data-k="page" value="${pg[0]}"${list.includes(pg[0]) ? " checked" : ""}> ${pg[1]}</label>`).join("");
+  html += EXC.map(ex =>
+    `<label class="check"><input type="radio" name="excl${p}" data-p="${p}" data-k="${ex[0]}"${exclusive === ex[0] ? " checked" : ""}> ${ex[1]}</label>`).join("");
+  return html;
+}
 
 function buildCards(){
   const el = document.getElementById("displays");
@@ -95,7 +105,9 @@ function buildCards(){
       `<label class="title">Display ${p}</label>
        <div class="row"><span>${BUS[p]} · <span id="addr${p}"></span></span><span class="dot" id="dot${p}"></span></div>
        <fieldset><legend>Page</legend>
-         <select data-p="${p}" data-k="screens">${pageOpts(page)}</select></fieldset>
+         ${pageChecks(p, page)}
+         <div class="hint">Check several to cycle through them (one every 30s).</div>
+       </fieldset>
        <fieldset><legend>Display model</legend>
          <select data-p="${p}" data-k="models">${modelOpts(model)}</select>
          <div class="hint">Driver + resolution for this port. Change it if the text renders garbled.</div>
@@ -144,9 +156,14 @@ async function load(){
 
 document.getElementById("save").onclick = async () => {
   const screens = {}, savers = {}, models = {};
-  for (const sel of document.querySelectorAll("select[data-p]")){
-    const k = sel.dataset.k;
-    (k === "screens" ? screens : k === "models" ? models : savers)[sel.dataset.p] = sel.value;
+  for (const p of PORTS){
+    const checked = [...document.querySelectorAll(`input[data-k="page"][data-p="${p}"]:checked`)]
+      .map(c => c.value);
+    const radio = document.querySelector(`input[type="radio"][name="excl${p}"]:checked`);
+    screens[p] = checked.length ? checked.join(",") : (radio ? radio.dataset.k : "off");
+  }
+  for (const sel of document.querySelectorAll("select[data-k]")){
+    (sel.dataset.k === "models" ? models : savers)[sel.dataset.p] = sel.value;
   }
   const settings = {
     scroll_speed: +document.getElementById("scroll_speed").value,
@@ -172,13 +189,22 @@ document.getElementById("save").onclick = async () => {
 };
 
 document.addEventListener("change", e=>{
-  if (e.target.matches("select[data-p]")){
-    // show a hint when a saver page hides the page choice
-    const p = e.target.dataset.p;
-    const card = e.target.closest(".card");
-    const pageSel = card.querySelector('select[data-k="screens"]');
-    if (e.target.dataset.k === "screens" && e.target.value === "saver"){
-      // nothing to do: both selects always visible
+  const t = e.target;
+  if (t.dataset && t.dataset.p){
+    const p = t.dataset.p;
+    if (t.dataset.k === "page" && t.checked){
+      // picking a page deselects Off/Screensaver
+      document.querySelectorAll(`input[type="radio"][name="excl${p}"]`)
+        .forEach(r => r.checked = false);
+    } else if (t.type === "radio" && t.name === "excl" + p){
+      // picking Off/Screensaver deselects all pages
+      document.querySelectorAll(`input[data-k="page"][data-p="${p}"]`)
+        .forEach(c => c.checked = false);
+    }
+    // never allow an empty page choice
+    if (!document.querySelector(`input[data-k="page"][data-p="${p}"]:checked`) &&
+        !document.querySelector(`input[type="radio"][name="excl${p}"]:checked`)){
+      document.querySelector(`input[type="radio"][name="excl${p}"][data-k="off"]`).checked = true;
     }
   }
 });

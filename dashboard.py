@@ -48,6 +48,7 @@ VIEW_HOLD_S = 60  # how long each TV view (recent vs upcoming) holds
 SCREENSAVER_S = int(os.environ.get("DASH_SAVER", "30"))  # seconds per wrap loop
 SCROLL_PAUSE_ROWS = 6  # extra render ticks of pause at each scroll wrap
 FETCH_INTERVALS = {"pve": 60, "sonarr": 300, "radarr": 300}
+PAGES_HOLD_S = 30.0  # how long each page holds when a display cycles multiple pages
 CFG = {}
 try:
     for line in open(ENV_FILE):
@@ -321,15 +322,21 @@ class Screen:
         self.subtitle = ""
         # per-model header font: SSD1306 header shrinks to clear the strip
         if self.model.startswith("ssd1306"):
+            # SSD1306 dual-color (yellow/blue): smaller header font (7px) for
+            # the yellow band, and content starts below the band + dark seam.
+            # Measured from a full-white calibration photo of this panel:
+            # yellow band ~15.4 rows, dark seam ~1.3 rows of the 64 rows, so
+            # content at y=17 clears the seam (y=11 bled into the yellow).
             self.hdr_font, self.hdr_font_bold = HDR_SSD, HDR_SSD_BOLD
-            # the SSD1306 yellow header band physically spans ~2 rows, so the
-            # title band reserves 2 rows there (content starts lower, no bleed)
-            self.hdr_min = 2
+            self.content_y = 17
         else:
             self.hdr_font, self.hdr_font_bold = FONT, FONT_BOLD
-            self.hdr_min = 1
+            self.content_y = PITCH  # one header row under the title
         self.views = []
         self.pos, self.loop_x = 0.0, 0.0
+        # multi-page cycle state: page_key = current pages list, page_idx the
+        # page on screen, page_next the moment the next page comes up
+        self.page_key, self.page_idx, self.page_next = None, 0, 0.0
         self._views_id = None
         self._still = 0
         self._vi, self._next_view = 0, 0.0
@@ -412,8 +419,10 @@ class Screen:
             self._saver_tick()
         view = views[self._vi % nv]
         sub = "Upcoming" if nv > 1 and self._vi > 0 else self.subtitle
-        hdr_rows = (self.hdr_min if self.title else 0) + (1 if sub else 0)
-        rows = max(1, self.height // PITCH - hdr_rows)
+        # content starts below the title (and below the subtitle if there is
+        # one); on SSD1306 dual-color that means below the yellow band+seam
+        top = self.content_y + (PITCH if sub else 0)
+        rows = max(1, (self.height - top) // PITCH)
         n = len(view)
         if n > rows:
             # continuous upward scroll: one float line-index, no bounce;
@@ -435,11 +444,11 @@ class Screen:
         key = (self.pos, id(self.views), self._vi, sub)
         if key == self._last_key:
             return
-        scroll_y = hdr_rows * PITCH
+        scroll_y = top
         with canvas(self.display) as drv:
             drv.text((0, 0), fit(self.title, font=self.hdr_font_bold), fill="white")
             if sub:
-                drv.text((0, PITCH), fit(sub, font=self.hdr_font), fill="white")
+                drv.text((0, self.content_y), fit(sub, font=self.hdr_font), fill="white")
             for i, ln in enumerate(visible):
                 y = scroll_y + i * PITCH
                 if ln[:1] in (ARROW_UP, ARROW_DOWN):
@@ -570,6 +579,20 @@ DEFAULT_SETTINGS = {
 }
 
 
+def pages_for(value):
+    """Split a display's page value ("pve" or "pve,sonarr") into an ordered
+    list of pages. A display assigned multiple pages cycles through them
+    every PAGES_HOLD_S seconds."""
+    if isinstance(value, str):
+        out = []
+        for part in value.split(","):
+            part = part.strip()
+            if part and part not in out:
+                out.append(part)
+        return out or ["pve"]
+    return [value]
+
+
 def _load_config():
     screens_map, settings, saver_map, models_map = {}, dict(DEFAULT_SETTINGS), {}, {}
     try:
@@ -580,8 +603,12 @@ def _load_config():
                 port = int(k)
             except (TypeError, ValueError):
                 continue
-            if port in PORTS and (v in BUILDERS or v in ("off", "saver")):
-                screens_map[port] = v
+            # screens may hold a comma list ("pve,sonarr") — keep it if every
+            # part is a known page (pages_for normalizes and dedupes)
+            if port in PORTS and all(
+                    p in BUILDERS or p in ("off", "saver")
+                    for p in pages_for(v)):
+                screens_map[port] = ",".join(pages_for(v))
         for k, v in (saved.get("settings") or {}).items():
             if k not in DEFAULT_SETTINGS:
                 continue
@@ -722,10 +749,13 @@ def get_set_config():
         try:
             port = int(k)
             if port not in PORTS:
-                return f'Unknown port {port}', 400
-            if v not in BUILDERS and v not in ("off", "saver"):
-                return f'Invalid output {v}', 400
-            config_map[port] = v
+                return f"Unknown port {port}", 400
+            v = str(v)
+            parts = [p.strip() for p in v.split(",") if p.strip()]
+            if not parts or any(p not in BUILDERS and p not in ("off", "saver")
+                                 for p in parts):
+                return f"Invalid output {v}", 400
+            config_map[port] = ",".join(dict.fromkeys(parts))
         except (TypeError, ValueError):
             return f'Invalid port {k}', 400
     for k, v in savers_in.items():
@@ -788,7 +818,9 @@ def main():
     while True:
         now = time.time()
         # fetch (staggered); config_map read live so /api/config remaps apply
-        active = {config_map.get(s.port, "pve") for s in screens}
+        active = set()
+        for s in screens:
+            active.update(pages_for(config_map.get(s.port, "pve")))
         for name in active:
             if name not in BUILDERS:
                 continue  # "off" / "saver" pages fetch nothing
@@ -805,7 +837,19 @@ def main():
                 if now >= s.next_connect:
                     s.next_connect = now + 60
                     s.connect()
-            output = config_map.get(s.port, "pve")
+            pages = pages_for(config_map.get(s.port, "pve"))
+            if len(pages) > 1:
+                # multiple pages assigned: cycle, one every PAGES_HOLD_S
+                if pages != s.page_key:
+                    s.page_key, s.page_idx = pages, 0
+                    s.page_next = now + PAGES_HOLD_S
+                elif now >= s.page_next:
+                    s.page_idx = (s.page_idx + 1) % len(pages)
+                    s.page_next = now + PAGES_HOLD_S
+                output = pages[s.page_idx % len(pages)]
+            else:
+                s.page_key, s.page_idx, s.page_next = pages, 0, 0.0
+                output = pages[0]
             s.off = output == "off"
             s.saver_force = output == "saver"  # "saver" page: saver is the content
             s.saver_style = saver_map.get(s.port, "none")
