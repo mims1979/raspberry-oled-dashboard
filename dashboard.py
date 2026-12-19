@@ -42,7 +42,7 @@ ADDR_DEFAULT = int(os.environ.get("DASH_ADDR", "0x3C"), 16)
 WIDTH, HEIGHT = 128, 64
 HEADER_ROWS = 2
 TICK_S = 0.1  # main loop period (10 fps); speeds below are per-second
-SCROLL_SPEED = 0.4  # lines per second for the continuous scroll
+SCROLL_SPEED = 1.0  # lines per second for the continuous scroll
 LOOP_SPEED = 12.0  # px per second for horizontal title loop
 VIEW_HOLD_S = 60  # how long each TV view (recent vs upcoming) holds
 SCREENSAVER_S = int(os.environ.get("DASH_SAVER", "30"))  # seconds per wrap loop
@@ -87,6 +87,11 @@ def _load_font(name, size):
 
 FONT = _load_font(FONT_NAME, FONT_SIZE)
 FONT_BOLD = _load_font(FONT_NAME.replace(".ttf", "-Bold.ttf"), FONT_SIZE) or FONT
+# The SSD1306 panels have a physical header strip that crowds the top rows, so
+# their header (title/subtitle) is drawn smaller than the body text to clear it.
+HDR_SSD_SIZE = max(5, FONT_SIZE - 2)
+HDR_SSD = _load_font(FONT_NAME, HDR_SSD_SIZE)
+HDR_SSD_BOLD = _load_font(FONT_NAME.replace(".ttf", "-Bold.ttf"), HDR_SSD_SIZE) or HDR_SSD
 
 DRIVER = os.environ.get("OLED_DRIVER", CFG.get("OLED_DRIVER", "sh1106")).strip().lower()
 if DRIVER not in ("sh1106", "ssd1306"):
@@ -314,6 +319,11 @@ class Screen:
         self.height = MODELS[model]["height"]
         self.title = title
         self.subtitle = ""
+        # per-model header font: SSD1306 header shrinks to clear the strip
+        if self.model.startswith("ssd1306"):
+            self.hdr_font, self.hdr_font_bold = HDR_SSD, HDR_SSD_BOLD
+        else:
+            self.hdr_font, self.hdr_font_bold = FONT, FONT_BOLD
         self.views = []
         self.pos, self.loop_x = 0.0, 0.0
         self._views_id = None
@@ -423,8 +433,9 @@ class Screen:
             return
         scroll_y = hdr_rows * PITCH
         with canvas(self.display) as drv:
-            drv.text((0, 0), fit(self.title, font=FONT_BOLD), fill="white")
-            drv.text((0, PITCH), fit(sub), fill="white")
+            drv.text((0, 0), fit(self.title, font=self.hdr_font_bold), fill="white")
+            if sub:
+                drv.text((0, PITCH), fit(sub, font=self.hdr_font), fill="white")
             for i, ln in enumerate(visible):
                 y = scroll_y + i * PITCH
                 if ln[:1] in (ARROW_UP, ARROW_DOWN):

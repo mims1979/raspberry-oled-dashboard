@@ -85,7 +85,7 @@ font automatically yields fewer visible rows), `DASH_ENV` (path to .env).
   "screens":  {"1": "pve", "2": "sonarr", "3": "radarr"},
   "savers":   {"3": "jiggle"},
   "settings": {
-    "scroll_speed": 0.4,
+    "scroll_speed": 1.0,
     "loop_speed": 12,
     "saver_on": true,
     "saver_s": 60,

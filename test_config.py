@@ -35,7 +35,7 @@ dash.config_map = {1: "sonarr", 2: "sonarr", 3: "saver"}  # stacked + saver-only
 dash.saver_map = {3: "jiggle"}  # isolate from production saver state
 dash.settings["saver_on"] = False
 dash.settings["saver_s"] = 60.0
-dash.settings["scroll_speed"] = 0.4
+dash.settings["scroll_speed"] = 2.0
 dash._save_config()
 raw = open(dash.CONFIG_FILE).read()
 print('config.json:', raw)
@@ -47,7 +47,7 @@ import json
 sc, st, sv, sm = dash._load_config()
 assert sc == {1: "sonarr", 2: "sonarr", 3: "saver", 4: "off"}, sc
 assert sv == {3: "jiggle"}, sv
-assert st["saver_on"] is False and st["saver_s"] == 60.0 and st["scroll_speed"] == 0.4, st
+assert st["saver_on"] is False and st["saver_s"] == 60.0 and st["scroll_speed"] == 2.0, st
 assert sm == {1: "sh1106-128x64", 2: "sh1106-128x64", 3: "sh1106-128x64", 4: "ssd1306-128x64"}, sm
 print('config round-trip ok')
 
