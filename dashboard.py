@@ -322,8 +322,12 @@ class Screen:
         # per-model header font: SSD1306 header shrinks to clear the strip
         if self.model.startswith("ssd1306"):
             self.hdr_font, self.hdr_font_bold = HDR_SSD, HDR_SSD_BOLD
+            # the SSD1306 yellow header band physically spans ~2 rows, so the
+            # title band reserves 2 rows there (content starts lower, no bleed)
+            self.hdr_min = 2
         else:
             self.hdr_font, self.hdr_font_bold = FONT, FONT_BOLD
+            self.hdr_min = 1
         self.views = []
         self.pos, self.loop_x = 0.0, 0.0
         self._views_id = None
@@ -408,7 +412,7 @@ class Screen:
             self._saver_tick()
         view = views[self._vi % nv]
         sub = "Upcoming" if nv > 1 and self._vi > 0 else self.subtitle
-        hdr_rows = (1 if self.title else 0) + (1 if sub else 0)
+        hdr_rows = (self.hdr_min if self.title else 0) + (1 if sub else 0)
         rows = max(1, self.height // PITCH - hdr_rows)
         n = len(view)
         if n > rows:
