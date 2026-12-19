@@ -98,8 +98,8 @@ font automatically yields fewer visible rows), `DASH_ENV` (path to .env).
 
 - **`screens`** — page per display. A page can be assigned to multiple displays.
   Pages: `pve`, `sonarr`, `radarr`, `off` (blank + power dot), `saver` (screensaver only).
-- **`savers`** — saver style per display: `tree` (christmas tree + snow, default) or
-  `jiggle`.
+- **`savers`** — saver style per display: `tree` (christmas tree + snow, default),
+  `jiggle`, or `full` (every pixel lit — calibration pattern).
 - **`settings`** — `scroll_speed` lines/second for the continuous upward scroll
   (one row at a time, wrapping at the end); `loop_speed` px/second for the
   horizontal loop of over-long titles; `saver_on` enables the screensaver;

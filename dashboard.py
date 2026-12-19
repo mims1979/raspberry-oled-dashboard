@@ -472,11 +472,19 @@ class Screen:
             if self.saver_force and not getattr(self, "_none_blanked", False):
                 from luma.core.render import canvas
                 with canvas(self.display) as drv:
-                    drv.screen(0)
+                    drv.rectangle((0, 0, self.width - 1, self.height - 1),
+                                  fill="black")
                 self._none_blanked = True
             return
         if self.saver_style == "jiggle":
             self._render_jiggle()
+        elif self.saver_style == "full":
+            # calibration saver: every pixel lit (static; differential
+            # update means no I2C traffic after the first fill)
+            from luma.core.render import canvas
+            with canvas(self.display) as drv:
+                drv.rectangle((0, 0, self.width - 1, self.height - 1),
+                              fill="white")
         else:
             self._render_tree()
 
@@ -606,7 +614,7 @@ def _load_config():
     return screens_map, settings, saver_map, models_map
 
 
-SAVER_STYLES = ("tree", "jiggle", "none")  # screensaver styles, per-display
+SAVER_STYLES = ("tree", "jiggle", "none", "full")  # screensaver styles, per-display
 
 config_map, settings, saver_map, models_map = _load_config()
 
