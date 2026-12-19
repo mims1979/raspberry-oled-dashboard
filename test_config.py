@@ -35,7 +35,7 @@ dash.config_map = {1: "sonarr", 2: "sonarr", 3: "saver"}  # stacked + saver-only
 dash.saver_map = {3: "jiggle"}  # isolate from production saver state
 dash.settings["saver_on"] = False
 dash.settings["saver_s"] = 60.0
-dash.settings["scroll_step_s"] = 0.6
+dash.settings["scroll_speed"] = 0.4
 dash._save_config()
 raw = open(dash.CONFIG_FILE).read()
 print('config.json:', raw)
@@ -44,10 +44,11 @@ assert '"savers"' in raw and '"3": "jiggle"' in raw
 
 # reload simulation: new load
 import json
-sc, st, sv = dash._load_config()
-assert sc == {1: "sonarr", 2: "sonarr", 3: "saver"}, sc
+sc, st, sv, sm = dash._load_config()
+assert sc == {1: "sonarr", 2: "sonarr", 3: "saver", 4: "off"}, sc
 assert sv == {3: "jiggle"}, sv
-assert st["saver_on"] is False and st["saver_s"] == 60.0 and st["scroll_step_s"] == 0.6, st
+assert st["saver_on"] is False and st["saver_s"] == 60.0 and st["scroll_speed"] == 0.4, st
+assert sm == {1: "sh1106-128x64", 2: "sh1106-128x64", 3: "sh1106-128x64", 4: "ssd1306-128x64"}, sm
 print('config round-trip ok')
 
 # API handlers via test client
@@ -73,6 +74,14 @@ assert r4.get_json()["savers"]["2"] == "jiggle"
 with dash.app.test_request_context('/api/config', method='POST', json={"savers": {"1": "nope"}}):
     r5 = dash.get_set_config()
 assert r5[1] == 400, r5
+# display model selection
+with dash.app.test_request_context('/api/config', method='POST', json={"models": {"4": "ssd1306-128x64"}}):
+    r6 = dash.get_set_config()
+assert r6.get_json()["models"]["4"] == "ssd1306-128x64", r6
+# invalid model rejected
+with dash.app.test_request_context('/api/config', method='POST', json={"models": {"4": "nope"}}):
+    r7 = dash.get_set_config()
+assert r7[1] == 400, r7
 
 # restore the production config byte-for-byte (test mutated the live file)
 if _orig_raw is None:

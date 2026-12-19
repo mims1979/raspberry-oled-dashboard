@@ -126,7 +126,8 @@ OLED_CONTRAST # 0-255</code></pre>
   "screens":  {"1": "pve", "2": "sonarr", "3": "radarr"},
   "savers":   {"3": "jiggle"},
   "settings": {
-    "scroll_step_s": 2.5,   // seconds per scroll row
+    "scroll_speed": 0.4,    // lines per second, continuous scroll
+    "loop_speed": 12,       // px per second, horizontal title loop
     "saver_on":      true,  // screensaver enabled at all
     "saver_s":       60,    // saver duration after full scroll loop
     "fetch_pve":     60,    // refresh intervals (seconds)

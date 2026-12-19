@@ -41,7 +41,10 @@ except ImportError:
 ADDR_DEFAULT = int(os.environ.get("DASH_ADDR", "0x3C"), 16)
 WIDTH, HEIGHT = 128, 64
 HEADER_ROWS = 2
-SCROLL_STEP_S = 2.5
+TICK_S = 0.1  # main loop period (10 fps); speeds below are per-second
+SCROLL_SPEED = 0.4  # lines per second for the continuous scroll
+LOOP_SPEED = 12.0  # px per second for horizontal title loop
+VIEW_HOLD_S = 60  # how long each TV view (recent vs upcoming) holds
 SCREENSAVER_S = int(os.environ.get("DASH_SAVER", "30"))  # seconds per wrap loop
 SCROLL_PAUSE_ROWS = 6  # extra render ticks of pause at each scroll wrap
 FETCH_INTERVALS = {"pve": 60, "sonarr": 300, "radarr": 300}
@@ -64,7 +67,7 @@ try:
     FONT_SIZE = int(os.environ.get("DASH_FONT_SIZE", CFG.get("DASH_FONT_SIZE", "8")))
 except ValueError:
     FONT_SIZE = 8
-PITCH = FONT_SIZE + 1
+PITCH = FONT_SIZE + 2  # row height: DejaVu's ink at 8px is ~10px tall, so +1 bleeds into the next row
 SCROLL_ROWS = max(1, HEIGHT // PITCH - HEADER_ROWS)
 # Char budget: assume each char is FONT_SIZE px wide (DejaVu's actual
 # advance is ~0.6x that), so fit() can never overflow the 128px width.
@@ -95,6 +98,21 @@ try:
     CONTRAST = int(_raw_contrast)
 except ValueError:
     raise SystemExit(f"OLED_CONTRAST must be an integer (got {_raw_contrast!r})")
+
+# Per-screen display model: driver + resolution, selectable per port from
+# the web GUI (models_map). OLED_DRIVER sets the default model for ports
+# 1-3; port 4 (the new ELEGOO SSD1306 128x64 on i2c-0) defaults to ssd1306-128x64.
+MODELS = {
+    "sh1106-128x64":  {"driver": "sh1106", "width": 128, "height": 64},
+    "ssd1306-128x64": {"driver": "ssd1306", "width": 128, "height": 64},
+    "ssd1306-128x32": {"driver": "ssd1306", "width": 128, "height": 32},
+    "ssd1306-96x64":  {"driver": "ssd1306", "width": 96, "height": 64},
+}
+PORTS = (1, 2, 3, 4)
+PORT_BUSES = {1: 1, 2: 2, 3: 3, 4: 0}  # logical port -> i2c bus number
+DEFAULT_MODEL = {
+    p: (f"{DRIVER}-128x64" if p in (1, 2, 3) else "ssd1306-128x64") for p in PORTS
+}
 
 
 def log(msg):
@@ -167,7 +185,7 @@ def build_pve_lines():
             lines.append(arrow_line(m, f"{g['vmid']} {g.get('name', '')}"))
     if not lines:
         lines = ["Proxmox:", "no nodes online"]
-    return lines
+    return [lines]
 
 
 _QUALITY_RE = re.compile(
@@ -229,12 +247,32 @@ def build_sonarr_lines():
         ep = http_json(f"{CFG['SONARR_URL']}/api/v3/episode/{eid}", CFG["SONARR_API_KEY"])
         if isinstance(ep, dict) and ep.get("episodeNumber"):
             ssn, epp, title = ep["seasonNumber"], ep["episodeNumber"], ep.get("title") or ""
-            lines.append(fit(f"S{ssn:02d}E{epp:02d}" + (f" - {title}" if title else "")))
+            lines.append("  " + f"S{ssn:02d}E{epp:02d}" + (f" - {title}" if title else ""))
         else:  # episode record gone — fall back to the filename
             fname = ((h.get("data") or {}).get("importedPath") or h.get("sourceTitle") or "").split("/")[-1]
             parts = _episode_parts(fname)
-            lines.append(fit(f"S{parts[0]:02d}E{parts[1]:02d}" + (f" - {parts[2]}" if parts and parts[2] else "")) if parts else fit(fname))
-    return lines or ["no recent imports"]
+            lines.append("  " + (f"S{parts[0]:02d}E{parts[1]:02d}" + (f" - {parts[2]}" if parts and parts[2] else "") if parts else fname))
+    views = [lines] if lines else [["no recent imports"]]
+    # second view for the TV page: next episodes in air (the screen alternates
+    # between the recent-imports view and this one)
+    try:
+        up_lines = []
+        for e in http_json(CFG["SONARR_URL"] + "/api/v3/episode?sortOrder=asc", CFG["SONARR_API_KEY"]):
+            d = e.get("airDate")
+            if not d:
+                continue
+            if datetime.fromisoformat(d.replace("Z", "+00:00")) <= datetime.now(timezone.utc):
+                continue
+            title = e.get("title") or ""
+            up_lines.append(fit((e.get("series") or {}).get("title") or f"#{e.get('seriesId')}"))
+            up_lines.append("  " + f"S{e.get('seasonNumber', 0):02d}E{e.get('episodeNumber', 0):02d}" + (f" - {title}" if title else ""))
+            if len(up_lines) >= 12:
+                break
+        if up_lines:
+            views.append(up_lines)
+    except Exception:
+        pass
+    return views
 
 
 def build_radarr_lines():
@@ -252,36 +290,41 @@ def build_radarr_lines():
             continue
         seen.add(mid)
         title = id_map.get(mid) or _clean_movie(h.get("sourceTitle") or "")
-        lines.append(fit(title))
+        lines.append(title)
     if not lines:
         lines = ["no recent imports"]
-    return lines
+    return [lines]
 
 
 BUILDERS = {
-    "pve": (build_pve_lines, ["Proxmox:", "waiting..."]),
+    "pve": (build_pve_lines, ["waiting..."]),
     "sonarr": (build_sonarr_lines, ["waiting..."]),
     "radarr": (build_radarr_lines, ["waiting..."]),
 }
 
 # ------------------------------------------------------------------ screens
 class Screen:
-    def __init__(self, port, addr, title):
+    def __init__(self, port, bus, addr, title, model):
         self.port = port
+        self.bus = bus
         self.addr = addr
+        self.model = model
+        self.driver = MODELS[model]["driver"]
+        self.width = MODELS[model]["width"]
+        self.height = MODELS[model]["height"]
         self.title = title
         self.subtitle = ""
-        self.lines = []
+        self.views = []
+        self.pos, self.loop_x = 0.0, 0.0
+        self._views_id = None
+        self._still = 0
+        self._vi, self._next_view = 0, 0.0
         self.off = False  # "off" page: only a 1px power dot, no content
         self.saver_until = 0.0
         self.saver_force = False  # "saver" page: screensaver is the only content
         self.saver_style = "none"
         self.snow = None
         self.jiggle = None  # per-breast spring state for the jiggle saver
-        self._step = None  # ping-pong scroll position (index of top row)
-        self._dir = 1  # +1 scrolling down, -1 back up
-        self._still = 0  # ticks of a static (fits-on-screen) list
-        self._lines_id = None  # identity of the current lines list
         self._last_key = None  # last drawn frame key; skip unchanged frames
         self.display = None
         self.state = "pending"  # pending | ok | down
@@ -293,9 +336,9 @@ class Screen:
         try:
             from luma.core.interface.serial import i2c
             from luma.oled.device import sh1106, ssd1306
-            cls = {"sh1106": sh1106, "ssd1306": ssd1306}[DRIVER]
-            serial = i2c(port=self.port, address=self.addr)
-            display = cls(serial, width=128, height=64)
+            cls = {"sh1106": sh1106, "ssd1306": ssd1306}[self.driver]
+            serial = i2c(port=self.bus, address=self.addr)
+            display = cls(serial, width=self.width, height=self.height)
             # match the known-good script's order: show() then contrast(255)
             display.show()
             display.contrast(CONTRAST)
@@ -305,7 +348,7 @@ class Screen:
                 drv.text((0, 0), " " * COLS, font=FONT, fill="white")
             self.display = display
             self.state = "ok"
-            log(f"screen {self.title} attached (i2c-{self.port} @{self.addr:#04x})")
+            log(f"screen {self.title} attached (i2c-{self.bus} @{self.addr:#04x} model={self.model})")
             return True
         except Exception as e:
             self.state = "pending"
@@ -322,7 +365,7 @@ class Screen:
             x0 = 1 + (n - w) // 2
             drv.line([(x0, y + i), (x0 + w - 1, y + i)], fill="white")
 
-    def render(self, offset):
+    def render(self):
         from luma.core.render import canvas
         if self.state != "ok" or self.display is None:
             return
@@ -333,59 +376,66 @@ class Screen:
             self._render_saver()
             self._last_key = None  # force a content redraw when the saver ends
             return
-        # content screens: skip the i2c push when nothing changed
-        key = (offset, self.off, id(self.lines), self.title, self.subtitle)
-        if key == self._last_key:
-            return
         if self.off:
             # power dot: one lit px so a disabled page visibly has power
+            if self._last_key == ("off",):
+                return
             with canvas(self.display) as drv:
                 drv.rectangle((0, 0, 0, 0), fill="white")
-            self._last_key = key
+            self._last_key = ("off",)
             return
-        hdr_rows = (1 if self.title else 0) + (1 if self.subtitle else 0)
-        rows = max(1, HEIGHT // PITCH - hdr_rows)
-        visible = []
-        if self.lines:
-            n = len(self.lines)
-            if getattr(self, "_lines_id", None) != id(self.lines):
-                self._lines_id = id(self.lines)
-                self._step, self._dir, self._still = 0, 1, 0
-            max_step = max(0, n - rows)
-            if self._step is None:
-                self._step, self._dir = 0, 1
-            if self._step > max_step:
-                self._step = 0
-            if max_step > 0:
-                # ping-pong: scroll down to the end, back up to the top —
-                # the window always shows rows of content (no blank
-                # header-only gaps), and a completed loop starts the saver
-                self._step += self._dir
-                if self._step >= max_step:
-                    self._step = max_step
-                    self._dir = -1
-                    self._saver_tick()
-                elif self._step <= 0:
-                    self._dir = 1
-            else:
-                # fits on one screen: no scroll; saver cycles on a fixed cadence
-                self._still = getattr(self, "_still", 0) + 1
-                if self._still >= max(n, 1) + SCROLL_PAUSE_ROWS:
-                    self._still = 0
-                    self._saver_tick()
-            visible = self.lines[self._step : self._step + rows]
-        pad = [""] * (rows - len(visible))
+        # content screens: skip the i2c push when nothing changed
+        if getattr(self, "_views_id", None) != id(self.views):
+            self._views_id = id(self.views)
+            self.pos, self.loop_x, self._still = 0.0, 0.0, 0
+            self._vi, self._next_view = 0, now + VIEW_HOLD_S
+        views = self.views or [[]]
+        nv = len(views)
+        # multi-view pages (TV: recent vs upcoming): alternate the views
+        if nv > 1 and now >= self._next_view:
+            self._vi = (self._vi + 1) % nv
+            self._next_view = now + VIEW_HOLD_S
+            self._saver_tick()
+        view = views[self._vi % nv]
+        sub = "Upcoming" if nv > 1 and self._vi > 0 else self.subtitle
+        hdr_rows = (1 if self.title else 0) + (1 if sub else 0)
+        rows = max(1, self.height // PITCH - hdr_rows)
+        n = len(view)
+        if n > rows:
+            # continuous upward scroll: one float line-index, no bounce;
+            # wrapping back to the top starts the screensaver
+            self.pos += TICK_S * float(settings["scroll_speed"])
+            if self.pos >= n:
+                self.pos -= n
+                self._saver_tick()
+            self.loop_x += TICK_S * float(settings["loop_speed"])
+            top = int(self.pos)
+            visible = [view[(top + i) % n] for i in range(rows)]
+        else:
+            # fits on one screen: no scroll; saver cycles on a fixed cadence
+            self._still += 1
+            if self._still >= max(n, 1) + SCROLL_PAUSE_ROWS:
+                self._still = 0
+                self._saver_tick()
+            visible = list(view) + [""] * (rows - n)
+        key = (self.pos, id(self.views), self._vi, sub)
+        if key == self._last_key:
+            return
         scroll_y = hdr_rows * PITCH
         with canvas(self.display) as drv:
             drv.text((0, 0), fit(self.title, font=FONT_BOLD), fill="white")
-            drv.text((0, PITCH), fit(self.subtitle), fill="white")
-            for i, ln in enumerate(visible + pad):
+            drv.text((0, PITCH), fit(sub), fill="white")
+            for i, ln in enumerate(visible):
                 y = scroll_y + i * PITCH
                 if ln[:1] in (ARROW_UP, ARROW_DOWN):
                     self._draw_arrow(drv, ln[:1] == ARROW_UP, y)
                     drv.text((10, y), ln[1:], font=FONT, fill="white")
                 elif ln:
-                    drv.text((0, y), ln, font=FONT, fill="white")
+                    # lines wider than the screen (episode/movie titles)
+                    # loop horizontally across the full width
+                    tw = int(FONT.getlength(ln)) if FONT else 0
+                    x = self.width - (int(self.loop_x) % (tw + self.width)) if tw > self.width else 0
+                    drv.text((x, y), ln, font=FONT, fill="white")
         self._last_key = key
 
     def _saver_tick(self):
@@ -393,7 +443,7 @@ class Screen:
         saver_s if enabled (re-seeds the snow for the tree saver)."""
         if settings["saver_on"]:
             self.saver_until = time.time() + settings["saver_s"]
-            W, H = WIDTH, HEIGHT
+            W, H = self.width, self.height
             self.snow = [[random.randrange(W), random.randrange(H),
                            10 + random.random() * 12] for _ in range(36)]
 
@@ -420,8 +470,8 @@ class Screen:
         (cheap, no polygon reliance); snowflakes are 2x2 flakes that wrap
         to the top."""
         from luma.core.render import canvas
-        W, H = WIDTH, HEIGHT
-        cx, top, base, base_half = W // 2, 4, 48, 32
+        W, H = self.width, self.height
+        cx, top, base, base_half = W // 2, 4, min(48, H - 12), 32
         if self.snow is None:
             self.snow = [[random.randrange(W), random.randrange(H),
                            10 + random.random() * 12] for _ in range(36)]
@@ -478,17 +528,17 @@ class Screen:
                 drv.ellipse((cx - 2, ny - 2, cx + 2, ny + 2), fill="black")
 
 
-TITLES = {"pve": "Proxmox:", "sonarr": "", "radarr": "",
+TITLES = {"pve": "Proxmox:", "sonarr": "TV", "radarr": "Movies",
           "off": "", "saver": ""}
-SUBTITLES = {"pve": "nodes & guests", "sonarr": "",
-             "radarr": "", "off": "", "saver": ""}
+SUBTITLES = {"pve": "", "sonarr": "", "radarr": "", "off": "", "saver": ""}
 
 # Persistent config: per-port page mapping + runtime settings, stored as
 # config.json next to dashboard.py (not committed). /api/config reads and
 # writes it, so changes survive reboots and process restarts.
 CONFIG_FILE = os.path.join(HERE, "config.json")
 DEFAULT_SETTINGS = {
-    "scroll_step_s": SCROLL_STEP_S,       # seconds per scroll step
+    "scroll_speed": SCROLL_SPEED,       # lines per second, continuous scroll
+    "loop_speed": LOOP_SPEED,           # px per second, horizontal title loop
     "saver_on": True,                     # screensaver after each full scroll loop
     "saver_s": SCREENSAVER_S,             # seconds the screensaver stays up
     "fetch_pve": FETCH_INTERVALS["pve"],  # data refresh intervals
@@ -498,7 +548,7 @@ DEFAULT_SETTINGS = {
 
 
 def _load_config():
-    screens_map, settings, saver_map = {}, dict(DEFAULT_SETTINGS), {}
+    screens_map, settings, saver_map, models_map = {}, dict(DEFAULT_SETTINGS), {}, {}
     try:
         with open(CONFIG_FILE) as fh:
             saved = json.load(fh)
@@ -507,7 +557,7 @@ def _load_config():
                 port = int(k)
             except (TypeError, ValueError):
                 continue
-            if port in (1, 2, 3) and (v in BUILDERS or v in ("off", "saver")):
+            if port in PORTS and (v in BUILDERS or v in ("off", "saver")):
                 screens_map[port] = v
         for k, v in (saved.get("settings") or {}).items():
             if k not in DEFAULT_SETTINGS:
@@ -524,18 +574,26 @@ def _load_config():
                 port = int(k)
             except (TypeError, ValueError):
                 continue
-            if port in (1, 2, 3) and v in SAVER_STYLES:
+            if port in PORTS and v in SAVER_STYLES:
                 saver_map[port] = v
+        for k, v in (saved.get("models") or {}).items():
+            try:
+                port = int(k)
+            except (TypeError, ValueError):
+                continue
+            if port in PORTS and v in MODELS:
+                models_map[port] = v
     except Exception:
         pass
-    for p in (1, 2, 3):
-        screens_map.setdefault(p, "pve")
-    return screens_map, settings, saver_map
+    for p in PORTS:
+        models_map.setdefault(p, DEFAULT_MODEL[p])
+        screens_map.setdefault(p, "off" if p == 4 else "pve")
+    return screens_map, settings, saver_map, models_map
 
 
 SAVER_STYLES = ("tree", "jiggle", "none")  # screensaver styles, per-display
 
-config_map, settings, saver_map = _load_config()
+config_map, settings, saver_map, models_map = _load_config()
 
 
 def _save_config():
@@ -546,6 +604,7 @@ def _save_config():
                 "screens": {str(k): v for k, v in config_map.items()},
                 "settings": settings,
                 "savers": {str(k): v for k, v in saver_map.items()},
+                "models": {str(k): v for k, v in models_map.items()},
             }, fh, indent=2)
         os.replace(tmp, CONFIG_FILE)
     except Exception as e:
@@ -584,8 +643,33 @@ def docs_schematic():
 def get_screens():
     resp = []
     for s in screens:
-        resp.append({'port': s.port, 'addr': s.addr, 'connected': s.state == 'ok', 'title': s.title})
+        resp.append({'port': s.port, 'bus': s.bus, 'addr': s.addr,
+                     'connected': s.state == 'ok', 'title': s.title,
+                     'model': s.model})
     return jsonify(resp)
+
+@app.route('/api/probe')
+def probe():
+    """Scan the i2c buses for known OLED addresses so the GUI can show what
+    is physically attached to each port."""
+    import smbus2
+    result = {}
+    for bus in sorted(set(PORT_BUSES.values())):
+        found = []
+        try:
+            m = smbus2.SMBus(bus)
+            for addr in (0x3A, 0x3C, 0x3D):
+                try:
+                    m.write_byte_data(addr, 0x00, 0x00)
+                    m.read_byte_data(addr, 0x00)
+                    found.append(f"0x{addr:02X}")
+                except Exception:
+                    pass
+            m.close()
+        except Exception:
+            pass
+        result[f"i2c-{bus}"] = found
+    return jsonify(result)
 
 @app.route('/api/config', methods=['GET', 'POST'])
 def get_set_config():
@@ -593,20 +677,28 @@ def get_set_config():
         return jsonify({
             "screens": {str(k): v for k, v in config_map.items()},
             "savers": {str(k): v for k, v in saver_map.items()},
+            "models": {str(k): v for k, v in models_map.items()},
             "settings": settings,
         })
     data = request.get_json(silent=True)
     if not isinstance(data, dict):
         return 'Invalid data', 400
-    # Accept either {"screens": {...}, "settings": {...}} or a legacy flat
-    # {"1": "pve", "2": "off", ...} mapping.
-    screens_in = data.get("screens") if isinstance(data.get("screens"), dict) else data
-    settings_in = data.get("settings") if isinstance(data.get("settings"), dict) else {}
-    savers_in = data.get("savers") if isinstance(data.get("savers"), dict) else {}
+    # Accept either nested {"screens": {...}, "settings": {...}, ...} or a
+    # legacy flat {"1": "pve", "2": "off", ...} port->page mapping.
+    nested = any(isinstance(data.get(k), dict)
+                 for k in ("screens", "savers", "models", "settings"))
+    if nested:
+        screens_in = data.get("screens", {}) if isinstance(data.get("screens"), dict) else {}
+        settings_in = data.get("settings", {}) if isinstance(data.get("settings"), dict) else {}
+        savers_in = data.get("savers", {}) if isinstance(data.get("savers"), dict) else {}
+        models_in = data.get("models", {}) if isinstance(data.get("models"), dict) else {}
+    else:
+        screens_in = data
+        settings_in, savers_in, models_in = {}, {}, {}
     for k, v in screens_in.items():
         try:
             port = int(k)
-            if port not in (1, 2, 3):
+            if port not in PORTS:
                 return f'Unknown port {port}', 400
             if v not in BUILDERS and v not in ("off", "saver"):
                 return f'Invalid output {v}', 400
@@ -616,11 +708,21 @@ def get_set_config():
     for k, v in savers_in.items():
         try:
             port = int(k)
-            if port not in (1, 2, 3) or v not in SAVER_STYLES:
+            if port not in PORTS or v not in SAVER_STYLES:
                 return f'Invalid saver for display {k}', 400
             saver_map[port] = v
         except (TypeError, ValueError):
             return f'Invalid saver port {k}', 400
+    for k, v in models_in.items():
+        try:
+            port = int(k)
+            if port not in PORTS:
+                return f'Unknown port {port}', 400
+            if v not in MODELS:
+                return f'Invalid model {v}', 400
+            models_map[port] = v
+        except (TypeError, ValueError):
+            return f'Invalid model port {k}', 400
     for k, v in settings_in.items():
         if k not in DEFAULT_SETTINGS:
             return f'Unknown setting {k}', 400
@@ -635,6 +737,7 @@ def get_set_config():
     return jsonify({
         "screens": {str(k): v for k, v in config_map.items()},
         "savers": {str(k): v for k, v in saver_map.items()},
+        "models": {str(k): v for k, v in models_map.items()},
         "settings": settings,
     })
 screens = []
@@ -642,10 +745,12 @@ screens = []
 
 def make_screens():
     screens = []
-    for port in (1, 2, 3):
+    for port in PORTS:
+        bus = PORT_BUSES[port]
         env_port = os.environ.get(f"PORT{port}_ADDR") or CFG.get(f"PORT{port}_ADDR")
         addr = int(env_port, 16) if env_port else ADDR_DEFAULT
-        screens.append(Screen(port, addr, ""))
+        model = models_map.get(port, DEFAULT_MODEL[port])
+        screens.append(Screen(port, bus, addr, "", model))
     return screens
 
 
@@ -654,9 +759,7 @@ def main():
     screens = make_screens()
     data = {}
     for name, (_, placeholders) in BUILDERS.items():
-        data[name] = {"lines": list(placeholders), "ts": 0.0}
-    offset = 0
-    last_tick = time.time()
+        data[name] = {"views": [list(placeholders)], "ts": 0.0}
 
     log(f"dashboard starting: font={FONT_NAME}@{FONT_SIZE} pitch={PITCH} rows={SCROLL_ROWS}, screens={[config_map.get(s.port, 'pve') for s in screens]}")
     while True:
@@ -669,14 +772,10 @@ def main():
             fn, _ = BUILDERS[name]
             if now - data[name]["ts"] >= settings[f"fetch_{name}"]:
                 try:
-                    data[name]["lines"] = fn()
+                    data[name]["views"] = fn()
                     data[name]["ts"] = now
                 except Exception as e:
                     log(f"{name} fetch error: {type(e).__name__}: {e}")
-        # scroll tick
-        if now - last_tick >= settings["scroll_step_s"]:
-            offset += 1
-            last_tick = now
         # render / retry connections
         for s in screens:
             if s.state != "ok":
@@ -689,38 +788,42 @@ def main():
             s.saver_style = saver_map.get(s.port, "none")
             s.title = TITLES.get(output, "")
             s.subtitle = SUBTITLES.get(output, "")
-            s.lines = data[output]["lines"] if output in BUILDERS else []
-            s.render(offset)
+            s.views = data[output]["views"] if output in BUILDERS else []
+            s.render()
         time.sleep(0.1)  # render tick: 10 fps so the savers animate
 
 
-def test_pattern(display):
+def test_pattern(screen):
     """Draw a verification pattern: full white frame, then a border + all
     8 text pages. Leaves readable text on screen. With the WRONG driver
     class (e.g. ssd1306 on an SH1106 chip) the text renders shifted/garbled."""
     from luma.core.render import canvas
+    display, W, H = screen.display, screen.width, screen.height
+    pages = max(1, H // 8)
     with canvas(display) as drv:
-        drv.rectangle((0, 0, WIDTH - 1, HEIGHT - 1), fill="white")
+        drv.rectangle((0, 0, W - 1, H - 1), fill="white")
     time.sleep(1)
     with canvas(display) as drv:
-        drv.line([(0, 0), (WIDTH - 1, 0)], fill="white")
-        drv.line([(0, HEIGHT - 1), (WIDTH - 1, HEIGHT - 1)], fill="white")
-        drv.line([(0, 0), (0, HEIGHT - 1)], fill="white")
-        drv.line([(WIDTH - 1, 0), (WIDTH - 1, HEIGHT - 1)], fill="white")
-        for page in range(8):
+        drv.line([(0, 0), (W - 1, 0)], fill="white")
+        drv.line([(0, H - 1), (W - 1, H - 1)], fill="white")
+        drv.line([(0, 0), (0, H - 1)], fill="white")
+        drv.line([(W - 1, 0), (W - 1, H - 1)], fill="white")
+        for page in range(pages):
             drv.text((4, page * 8), f"p{page} ABCdef 0123", font=FONT, fill="white")
 
 
 def test_mode():
-    for port in (1, 2, 3):
+    for port in PORTS:
+        bus = PORT_BUSES[port]
         env_port = os.environ.get(f"PORT{port}_ADDR") or CFG.get(f"PORT{port}_ADDR")
         addr = int(env_port, 16) if env_port else ADDR_DEFAULT
-        screen = Screen(port, addr, "TEST")
+        model = models_map.get(port, DEFAULT_MODEL[port])
+        screen = Screen(port, bus, addr, "TEST", model)
         if screen.connect():
-            test_pattern(screen.display)
-            log(f"i2c-{port}: display OK with driver {DRIVER}")
+            test_pattern(screen)
+            log(f"i2c-{bus}: display OK with {model}")
         else:
-            log(f"i2c-{port}: no display at 0x{addr:02X}")
+            log(f"i2c-{bus}: no display at 0x{addr:02X} (model {model})")
     log(f"done - if a pattern looked shifted/garbled, try the other driver: OLED_DRIVER=ssd1306")
 
 

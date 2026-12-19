@@ -85,7 +85,8 @@ font automatically yields fewer visible rows), `DASH_ENV` (path to .env).
   "screens":  {"1": "pve", "2": "sonarr", "3": "radarr"},
   "savers":   {"3": "jiggle"},
   "settings": {
-    "scroll_step_s": 2.5,
+    "scroll_speed": 0.4,
+    "loop_speed": 12,
     "saver_on": true,
     "saver_s": 60,
     "fetch_pve": 60,
@@ -99,8 +100,10 @@ font automatically yields fewer visible rows), `DASH_ENV` (path to .env).
   Pages: `pve`, `sonarr`, `radarr`, `off` (blank + power dot), `saver` (screensaver only).
 - **`savers`** — saver style per display: `tree` (christmas tree + snow, default) or
   `jiggle`.
-- **`settings`** — `scroll_step_s` seconds per scroll row; `saver_on` enables the
-  screensaver; `saver_s` how long the saver runs after a full scroll loop;
+- **`settings`** — `scroll_speed` lines/second for the continuous upward scroll
+  (one row at a time, wrapping at the end); `loop_speed` px/second for the
+  horizontal loop of over-long titles; `saver_on` enables the screensaver;
+  `saver_s` how long the saver runs after a full scroll loop;
   `fetch_*` per-source refresh intervals in seconds.
 
 ### Web panel

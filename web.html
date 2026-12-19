@@ -48,8 +48,10 @@ legend { font-size: 0.85rem; color: #8b93a1; margin-bottom: 6px; }
 
 <h2>Timing</h2>
 <div class="card">
-  <div class="row"><label>Scroll step (s/row)</label>
-    <input type="number" id="scroll_step_s" min="0.5" max="60" step="0.1"></div>
+  <div class="row"><label>Scroll (lines/s)</label>
+    <input type="number" id="scroll_speed" min="0.1" max="5" step="0.1"></div>
+  <div class="row"><label>Title loop (px/s)</label>
+    <input type="number" id="loop_speed" min="1" max="100" step="1"></div>
   <div class="check"><input type="checkbox" id="saver_on"><label class="title" for="saver_on">Screensaver after full scroll loop</label></div>
   <div class="row"><label>Screensaver (s)</label>
     <input type="number" id="saver_s" min="5" max="3600" step="1"></div>
@@ -65,27 +67,39 @@ legend { font-size: 0.85rem; color: #8b93a1; margin-bottom: 6px; }
 <div class="msg" id="msg"></div>
 
 <script>
-const PAGES = [["pve","PVE"],["sonarr","Sonarr TV"],["radarr","Radarr"],
+const PAGES = [["pve","PVE"],["sonarr","TV"],["radarr","Movies"],
                ["off","Off"],["saver","Screensaver only"]];
 const SAVERS = [["none","None"],["tree","Tree"],["jiggle","Jiggle"]];
+const MODELS = [["sh1106-128x64","SH1106 · 128×64"],
+                ["ssd1306-128x64","SSD1306 · 128×64"],
+                ["ssd1306-128x32","SSD1306 · 128×32"],
+                ["ssd1306-96x64","SSD1306 · 96×64"]];
+const PORTS = [1,2,3,4];
+const BUS = {1:"I2C-1",2:"I2C-2",3:"I2C-3",4:"I2C-0"};
 let cfg = null;
 
 function pageOpts(sel){ return PAGES.map(p=>`<option value="${p[0]}"${p[0]===sel?" selected":""}>${p[1]}</option>`).join(""); }
 function saverOpts(sel){ return SAVERS.map(s=>`<option value="${s[0]}"${s[0]===sel?" selected":""}>${s[1]}</option>`).join(""); }
+function modelOpts(sel){ return MODELS.map(m=>`<option value="${m[0]}"${m[0]===sel?" selected":""}>${m[1]}</option>`).join(""); }
 
 function buildCards(){
   const el = document.getElementById("displays");
   el.innerHTML = "";
-  for (const p of [1,2,3]){
-    const page = cfg.screens[p] ?? (p===1?"pve":p===2?"sonarr":"radarr");
+  for (const p of PORTS){
+    const page = cfg.screens[p] ?? (p===4?"off":p===1?"pve":p===2?"sonarr":"radarr");
     const sav = cfg.savers[p] ?? "none";
+    const model = cfg.models?.[p] ?? (p<=3?"sh1106-128x64":"ssd1306-128x64");
     const card = document.createElement("div");
     card.className = "card";
     card.innerHTML =
       `<label class="title">Display ${p}</label>
-       <div class="row"><span>${p===1?"I2C-1":p===2?"I2C-2":"I2C-3"}</span><span class="dot" id="dot${p}"></span></div>
+       <div class="row"><span>${BUS[p]} · <span id="addr${p}"></span></span><span class="dot" id="dot${p}"></span></div>
        <fieldset><legend>Page</legend>
          <select data-p="${p}" data-k="screens">${pageOpts(page)}</select></fieldset>
+       <fieldset><legend>Display model</legend>
+         <select data-p="${p}" data-k="models">${modelOpts(model)}</select>
+         <div class="hint">Driver + resolution for this port. Change it if the text renders garbled.</div>
+       </fieldset>
        <fieldset><legend>Screensaver</legend>
          <select data-p="${p}" data-k="savers">${saverOpts(sav)}</select>
          <div class="hint">Applies when the saver is up — or always, if the page is “Screensaver only”.</div>
@@ -96,24 +110,31 @@ function buildCards(){
 
 async function refreshStatus(){
   try{
-    const r = await fetch("/api/screens");
-    const list = await r.json();
-    const map = {}; list.forEach(s=>map[s.port]=s.connected);
-    for (const p of [1,2,3]){
+    const [list, probe] = await Promise.all([
+      fetch("/api/screens").then(r=>r.json()),
+      fetch("/api/probe").then(r=>r.json()).catch(()=>({})),
+    ]);
+    const map = {}; list.forEach(s=>{ map[s.port]={connected:s.connected,bus:s.bus}; });
+    for (const p of PORTS){
       const d = document.getElementById("dot"+p);
-      if (d) d.className = "dot" + (map[p] ? " ok" : "");
+      const a = document.getElementById("addr"+p);
+      if (d) d.className = "dot" + (map[p]?.connected ? " ok" : "");
+      if (a){
+        const found = probe["i2c-" + (map[p]?.bus)];
+        a.textContent = found ? " @"+found.join(",") : " @none";
+      }
     }
-    const ok = Object.values(map).filter(Boolean).length;
-    document.getElementById("conn").textContent = ok + "/3";
+    const ok = PORTS.filter(p=>map[p]?.connected).length;
+    document.getElementById("conn").textContent = ok + "/" + PORTS.length;
   }catch(e){ /* offline */ }
 }
 
 async function load(){
   try{
     cfg = await (await fetch("/api/config")).json();
-  }catch(e){ cfg = {screens:{},savers:{},settings:{}}; }
+  }catch(e){ cfg = {screens:{},savers:{},settings:{},models:{}}; }
   buildCards();
-  for (const id of ["scroll_step_s","saver_s","fetch_pve","fetch_sonarr","fetch_radarr"]){
+  for (const id of ["scroll_speed","loop_speed","saver_s","fetch_pve","fetch_sonarr","fetch_radarr"]){
     const inp = document.getElementById(id);
     if (cfg.settings[id] !== undefined) inp.value = cfg.settings[id];
   }
@@ -122,12 +143,14 @@ async function load(){
 }
 
 document.getElementById("save").onclick = async () => {
-  const screens = {}, savers = {};
+  const screens = {}, savers = {}, models = {};
   for (const sel of document.querySelectorAll("select[data-p]")){
-    (sel.dataset.k === "screens" ? screens : savers)[sel.dataset.p] = sel.value;
+    const k = sel.dataset.k;
+    (k === "screens" ? screens : k === "models" ? models : savers)[sel.dataset.p] = sel.value;
   }
   const settings = {
-    scroll_step_s: +document.getElementById("scroll_step_s").value,
+    scroll_speed: +document.getElementById("scroll_speed").value,
+    loop_speed: +document.getElementById("loop_speed").value,
     saver_on: document.getElementById("saver_on").checked,
     saver_s: +document.getElementById("saver_s").value,
     fetch_pve: +document.getElementById("fetch_pve").value,
@@ -139,7 +162,7 @@ document.getElementById("save").onclick = async () => {
   try{
     const r = await fetch("/api/config", {method:"POST",
       headers:{"Content-Type":"application/json"},
-      body: JSON.stringify({screens, savers, settings})});
+      body: JSON.stringify({screens, savers, models, settings})});
     if (!r.ok) throw new Error(await r.text());
     cfg = await r.json();
     msg.textContent = "saved";
